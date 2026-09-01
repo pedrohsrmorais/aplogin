@@ -14,10 +14,14 @@ const { execFile } = require("child_process");
 
 // ── Caminhos ──────────────────────────────────────────────────────────────────
 
-const SESSIONS_DIR   = path.resolve(__dirname, "../../../sessions");
-const PYTHON_DIR     = path.resolve(__dirname, "../../../python");
+const SESSIONS_DIR   = path.resolve(__dirname, "../sessions");
+const PYTHON_DIR     = path.resolve(__dirname, "../python");
 const RENEWER_SCRIPT = path.join(PYTHON_DIR, "session_renewer.py");
 const CHECKER_SCRIPT = path.join(PYTHON_DIR, "session_checker.py");
+
+// ── Diagnóstico de caminhos (aparece no console ao subir o servidor) ──────────
+console.log("[Controller] SESSIONS_DIR →", SESSIONS_DIR);
+console.log("[Controller] PYTHON_DIR   →", PYTHON_DIR);
 
 // ── Estado em memória para evitar disparos paralelos ─────────────────────────
 // Mapeia cert_id → true enquanto o renewer estiver rodando para aquele cert.

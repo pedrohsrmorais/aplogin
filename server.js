@@ -9,7 +9,7 @@ const express = require("express");
 const apiRoutes = require("./src/routes/api.routes");
 
 const app  = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3067;
 
 // ── Middlewares globais ───────────────────────────────────────────────────────
 
@@ -18,6 +18,17 @@ app.use(express.json());
 // ── Rotas ─────────────────────────────────────────────────────────────────────
 
 app.use("/api", apiRoutes);
+
+// ── Health check ──────────────────────────────────────────────────────────────
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok:        true,
+    status:    "online",
+    message:   "eCAC Session Manager online",
+    timestamp: new Date().toISOString(),
+  });
+});
 
 // ── Health check raiz ─────────────────────────────────────────────────────────
 
@@ -40,8 +51,10 @@ app.use((err, _req, res, _next) => {
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 
-app.listen(PORT, () => {
-  console.log(`[SERVER] eCAC Session Manager rodando na porta ${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`[SERVER] eCAC Session Manager rodando em 0.0.0.0:${PORT}`);
+  console.log(`[SERVER] Acesso local:  http://localhost:${PORT}`);
+  console.log(`[SERVER] Acesso na rede: http://<seu-ip>:${PORT}`);
 });
 
 module.exports = app;

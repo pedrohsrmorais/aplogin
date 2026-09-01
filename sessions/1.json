@@ -1,0 +1,13 @@
+{
+  "id": 1,
+  "nome": "Studio Agro",
+  "posicao_windows": 1,
+  "status": "inactive",
+  "logged_in_at": null,
+  "last_verified_at": null,
+  "last_used_at": null,
+  "error_message": "Session inicializada — login ainda não realizado",
+  "cookies": null,
+  "total_cookies": 0,
+  "created_at": "2026-09-01T13:58:47.448602+00:00"
+}

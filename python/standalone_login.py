@@ -1,0 +1,1145 @@
+"""
+standalone_login.py
+====================
+Script standalone para login no eCAC via Google Chrome com:
+  - Resolução de hCaptcha via API externa
+  - Seleção de certificado digital por ID ou posição direta
+  - Movimento de mouse errático (anti-bot)
+  - Retry automático em caso de falha de navegação
+
+Uso standalone:
+    Edite as variáveis em "CONFIGURAÇÃO" logo abaixo e rode:
+        python standalone_login.py
+
+Uso como módulo (session_renewer):
+    import standalone_login as login_mod
+    login_mod.logger = meu_logger          # redireciona logs
+    login_mod.executar_login(
+        cnpj="",
+        certificado_id=posicao_windows,    # posição direta OU id do mapa
+        max_tentativas=login_mod.TENTATIVAS,
+    )
+"""
+
+import json
+import logging
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+import urllib.request
+import urllib3
+
+import pyautogui
+import requests
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# =============================================================================
+# CONFIGURAÇÃO — edite as variáveis abaixo antes de rodar o script
+# =============================================================================
+
+CNPJ          = "12345678000100"   # CNPJ do procurado (não utilizado nesta versão)
+CERTIFICADO_ID = 9                 # ID do certificado — ver MAPA_CERTIFICADOS abaixo
+TENTATIVAS     = 3                 # Número máximo de tentativas de login
+LOG_ID         = "ecac_login"      # Nome do log gerado em logs/log_<LOG_ID>.txt
+
+# ── Configuração de diretórios ────────────────────────────────────────────────
+
+BASE_DIR        = os.path.dirname(os.path.abspath(__file__))
+IMG_DIR         = os.path.join(BASE_DIR, "images")
+LOGS_DIR        = os.path.join(BASE_DIR, "logs")
+SCREENSHOTS_DIR = os.path.join(BASE_DIR, "screenshots")
+
+os.makedirs(LOGS_DIR, exist_ok=True)
+os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
+
+# ── Configuração do Chrome ────────────────────────────────────────────────────
+
+URL_LOGIN  = "https://cav.receita.fazenda.gov.br/autenticacao/login"
+CDP_PORT   = 9222
+CDP_URL    = f"http://localhost:{CDP_PORT}"
+
+CHROME_USER_DATA_DIR = os.path.join(BASE_DIR, "_chrome_profile_ecac")
+
+CHROME_FLAGS = [
+    f"--remote-debugging-port={CDP_PORT}",
+    f"--user-data-dir={CHROME_USER_DATA_DIR}",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-extensions",
+    "--disable-popup-blocking",
+    "--start-maximized",
+    "--remote-allow-origins=*",
+]
+
+CHROME_PATHS = [
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+    # Linux
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/chromium",
+    # macOS
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+]
+
+# ── Configuração da API de Captcha ────────────────────────────────────────────
+
+CAPTCHA_API_URL = os.getenv(
+    "CAPTCHA_API_URL",
+    "http://cs4wwkcksg40ww0g0oosg08s.72.62.104.140.sslip.io/api/captcha",
+)
+CAPTCHA_API_KEY        = os.getenv("CAPTCHA_API_KEY", "apt_b44e49e9ed16f5e9bf2cc57f92fd2157")
+CAPTCHA_POLL_INTERVAL_S = 5
+CAPTCHA_TIMEOUT_S       = 120
+
+HCAPTCHA_REF_DIR = os.getenv(
+    "HCAPTCHA_REF_DIR", os.path.join(BASE_DIR, "images", "hcaptcha_refs")
+)
+HCAPTCHA_MATCH_CONFIDENCE = float(os.getenv("HCAPTCHA_MATCH_CONFIDENCE", "0.7"))
+
+# ── URLs para classificação de estado ─────────────────────────────────────────
+
+_URL_ECAC_LOGIN  = "cav.receita.fazenda.gov.br/autenticacao/login"
+_URL_ECAC_PORTAL = "cav.receita.fazenda.gov.br"
+_URL_SSO         = "sso.acesso.gov.br"
+
+# ── pyautogui ─────────────────────────────────────────────────────────────────
+
+pyautogui.FAILSAFE = True
+pyautogui.PAUSE    = 0.3
+
+# ── Mapa de certificados ──────────────────────────────────────────────────────
+# Chave  = ID lógico do certificado (campo "id" nos JSONs de session)
+# Valor  = posição na janela de seleção do Windows (ordenada por validade)
+# Ajuste conforme a ordem real na máquina onde o script roda.
+#
+# IMPORTANTE: quando chamado pelo session_renewer, o campo "posicao_windows"
+# do JSON já é uma posição direta — não um ID do mapa. O selecionar_certificado
+# abaixo trata os dois casos automaticamente.
+MAPA_CERTIFICADOS = {
+    10: 1,
+    8:  2,
+    19: 3,
+    11: 4,
+    17: 5,
+    13: 6,
+    18: 7,
+    9:  8,
+    7:  9,
+}
+
+# ── Logger global ─────────────────────────────────────────────────────────────
+# Pode ser substituído externamente via:  login_mod.logger = meu_logger
+logger = logging.getLogger("standalone_login")
+
+
+# =============================================================================
+# Logging
+# =============================================================================
+
+def criar_logger(log_id: str) -> logging.Logger:
+    """Cria (ou reaproveita) um logger com saída em arquivo e console."""
+    caminho = os.path.join(LOGS_DIR, f"log_{log_id}.txt")
+    _logger = logging.getLogger(str(log_id))
+    _logger.setLevel(logging.INFO)
+
+    if not _logger.handlers:
+        fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
+
+        fh = logging.FileHandler(caminho, encoding="utf-8")
+        fh.setFormatter(fmt)
+        _logger.addHandler(fh)
+
+        ch = logging.StreamHandler()
+        ch.setFormatter(fmt)
+        _logger.addHandler(ch)
+
+    return _logger
+
+
+# =============================================================================
+# Resolução e tela
+# =============================================================================
+
+def obter_resolucao_e_escala():
+    """Retorna (largura, altura, zoom_percentual)."""
+    largura, altura = pyautogui.size()
+    zoom = None
+    try:
+        import ctypes
+        HORZRES, DESKTOPHORZRES = 8, 118
+        hdc = ctypes.windll.user32.GetDC(0)
+        try:
+            logica = ctypes.windll.gdi32.GetDeviceCaps(hdc, HORZRES)
+            fisica = ctypes.windll.gdi32.GetDeviceCaps(hdc, DESKTOPHORZRES)
+        finally:
+            ctypes.windll.user32.ReleaseDC(0, hdc)
+        if logica:
+            zoom = round(fisica / logica * 100)
+    except Exception:
+        pass
+    return largura, altura, zoom
+
+
+def logar_resolucao_tela():
+    largura, altura, zoom = obter_resolucao_e_escala()
+    zoom_txt = f"{zoom}%" if zoom is not None else "indeterminado"
+    logger.info(f"[TELA] {largura}x{altura} zoom: {zoom_txt}")
+    if zoom is not None and zoom != 100:
+        logger.warning(
+            f"[TELA] ATENÇÃO: zoom {zoom_txt} (esperado 100%) — reconhecimento "
+            f"de imagens pode falhar. Ajuste em Configurações > Vídeo > Escala."
+        )
+
+
+# =============================================================================
+# Screenshot
+# =============================================================================
+
+def salvar_screenshot(prefixo: str, tentativa=None):
+    """Salva um print da tela em screenshots/ para depuração."""
+    sufixo = f"_t{tentativa}" if tentativa is not None else ""
+    nome   = f"{prefixo}{sufixo}_{int(time.time())}.png"
+    caminho = os.path.join(SCREENSHOTS_DIR, nome)
+    try:
+        pyautogui.screenshot(caminho)
+        logger.info(f"[SCREENSHOT] Salvo: {caminho}")
+    except Exception as e:
+        logger.warning(f"[SCREENSHOT] Falha ao salvar '{caminho}': {e}")
+
+
+# =============================================================================
+# Chrome
+# =============================================================================
+
+def _encontrar_chrome() -> str | None:
+    for caminho in CHROME_PATHS:
+        if os.path.exists(caminho):
+            logger.info(f"[CHROME] Executável encontrado: {caminho}")
+            return caminho
+        logger.debug(f"[CHROME] Não encontrado em: {caminho}")
+    return None
+
+
+def abrir_chrome() -> bool:
+    """Fecha instâncias anteriores, limpa perfil dedicado e abre o Chrome."""
+
+    # 1. Fecha instâncias anteriores (garante porta de debug limpa)
+    logger.info("[CHROME] Encerrando instâncias anteriores do Chrome...")
+    for proc in ("chrome.exe", "chromium.exe", "chromium-browser"):
+        subprocess.run(f"taskkill /F /IM {proc}", shell=True, capture_output=True)
+    subprocess.run("pkill -f 'Google Chrome'", shell=True, capture_output=True)
+    subprocess.run("pkill -f chromium",        shell=True, capture_output=True)
+    time.sleep(2)
+
+    # 2. Limpa perfil dedicado → sessão limpa a cada execução
+    try:
+        if os.path.isdir(CHROME_USER_DATA_DIR):
+            shutil.rmtree(CHROME_USER_DATA_DIR, ignore_errors=True)
+            logger.info(f"[CHROME] Perfil dedicado limpo: {CHROME_USER_DATA_DIR}")
+    except Exception as e:
+        logger.warning(f"[CHROME] Não foi possível limpar o perfil: {e}")
+
+    chrome_path = _encontrar_chrome()
+    if not chrome_path:
+        logger.error("[CHROME] Chrome não encontrado em nenhum caminho padrão.")
+        return False
+
+    logger.info(f"[CHROME] Iniciando Chrome em {URL_LOGIN} | flags={CHROME_FLAGS}")
+    subprocess.Popen([chrome_path, URL_LOGIN, *CHROME_FLAGS])
+
+    logger.info("[CHROME] Processo iniciado; aguardando porta de debug subir...")
+    time.sleep(4)
+    return True
+
+
+def _fechar_chrome_e_aguardar(espera_s: float = 5.0):
+    """Fecha o Chrome e aguarda os processos encerrarem."""
+    logger.info(f"[CHROME] Fechando Chrome e aguardando {espera_s:.0f}s...")
+    for proc in ("chrome.exe", "chromium.exe", "chromium-browser"):
+        subprocess.run(f"taskkill /F /IM {proc}", shell=True, capture_output=True)
+    subprocess.run("pkill -f 'Google Chrome'", shell=True, capture_output=True)
+    subprocess.run("pkill -f chromium",        shell=True, capture_output=True)
+    time.sleep(espera_s)
+
+
+# =============================================================================
+# Detecção de URL via CDP
+# =============================================================================
+
+def _ler_url_atual() -> str | None:
+    """Lê a URL da aba http(s) ativa via CDP."""
+    try:
+        with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
+            tabs = json.loads(r.read())
+    except Exception as e:
+        logger.warning(f"[URL] Falha ao consultar CDP /json: {e}")
+        return None
+
+    for tab in tabs:
+        if tab.get("type") == "page":
+            url = tab.get("url", "")
+            if url.startswith("http"):
+                logger.info(f"[URL] URL atual (CDP): {url}")
+                return url
+
+    logger.warning(
+        "[URL] Nenhuma aba http(s) encontrada. Abas: %s",
+        [t.get("url") for t in tabs],
+    )
+    return None
+
+
+def _esta_no_login_ecac(url: str) -> bool:
+    return _URL_ECAC_LOGIN in url.lower()
+
+
+def _esta_no_sso(url: str) -> bool:
+    return _URL_SSO in url.lower()
+
+
+def _esta_no_portal_ecac(url: str) -> bool:
+    url_lower = url.lower()
+    return _URL_ECAC_PORTAL in url_lower and "login" not in url_lower
+
+
+# =============================================================================
+# Mouse errático com curva Bézier cúbica (anti-bot)
+# =============================================================================
+
+def _bezier_cubica(p0, p1, p2, p3, n_pontos=60):
+    """Gera n_pontos ao longo de uma curva Bézier cúbica entre p0 e p3."""
+    pontos = []
+    for i in range(n_pontos + 1):
+        t  = i / n_pontos
+        mt = 1 - t
+        x  = mt**3 * p0[0] + 3*mt**2*t * p1[0] + 3*mt*t**2 * p2[0] + t**3 * p3[0]
+        y  = mt**3 * p0[1] + 3*mt**2*t * p1[1] + 3*mt*t**2 * p2[1] + t**3 * p3[1]
+        pontos.append((int(x), int(y)))
+    return pontos
+
+
+def _mover_mouse_erratico(x: int, y: int):
+    """Move o mouse até (x, y) com trajeto Bézier cúbico (1–3 s)."""
+    x0, y0 = pyautogui.position()
+    dx   = x - x0
+    dy   = y - y0
+    dist = (dx**2 + dy**2) ** 0.5
+
+    perp_x = -dy / max(dist, 1)
+    perp_y =  dx / max(dist, 1)
+
+    desvio1 = random.uniform(0.15, 0.45) * dist
+    desvio2 = random.uniform(0.15, 0.45) * dist
+    lado1   = random.choice([-1, 1])
+    lado2   = random.choice([-1, 1])
+
+    p1 = (
+        x0 + dx * random.uniform(0.2, 0.4) + perp_x * desvio1 * lado1,
+        y0 + dy * random.uniform(0.2, 0.4) + perp_y * desvio1 * lado1,
+    )
+    p2 = (
+        x0 + dx * random.uniform(0.6, 0.8) + perp_x * desvio2 * lado2,
+        y0 + dy * random.uniform(0.6, 0.8) + perp_y * desvio2 * lado2,
+    )
+
+    n_pontos      = max(30, int(dist / 8))
+    caminho       = _bezier_cubica((x0, y0), p1, p2, (x, y), n_pontos)
+    duracao_total = random.uniform(1.0, 3.0)
+    n_seg         = len(caminho) - 1
+    pesos         = [random.uniform(0.5, 1.5) for _ in range(n_seg)]
+    soma          = sum(pesos)
+    tempos        = [duracao_total * p / soma for p in pesos]
+    idx_pausa     = random.randint(n_seg // 3, 2 * n_seg // 3) if n_seg > 6 else -1
+
+    for i in range(n_seg):
+        px, py = caminho[i + 1]
+        pyautogui.moveTo(px, py, duration=tempos[i])
+        if i == idx_pausa:
+            time.sleep(random.uniform(0.06, 0.18))
+
+    logger.info(
+        f"[MOUSE] Bézier → ({x}, {y}) em {duracao_total:.2f}s "
+        f"| dist={dist:.0f}px | pontos={n_pontos}"
+    )
+
+
+def _clicar_erratico(x: int, y: int):
+    """Move até (x, y) com Bézier e executa duplo clique humano."""
+    _mover_mouse_erratico(x, y)
+    pyautogui.moveRel(
+        random.randint(-2, 2),
+        random.randint(-2, 2),
+        duration=random.uniform(0.04, 0.10),
+    )
+    pyautogui.click()
+    intervalo = random.uniform(0.16, 0.30)
+    time.sleep(intervalo)
+    pyautogui.click()
+    logger.info(f"[MOUSE] Duplo clique errático em ({x}, {y}) | intervalo={intervalo:.3f}s")
+
+
+# =============================================================================
+# pyautogui — espera de imagem e cliques
+# =============================================================================
+
+def esperar_imagem(
+    img: str,
+    timeout: float = 30,
+    confidence: float = 0.7,
+    clicar: bool = False,
+) -> bool:
+    """Aguarda uma imagem aparecer na tela. Clica de forma errática ao encontrar."""
+    caminho = os.path.join(IMG_DIR, img)
+
+    if not os.path.exists(caminho):
+        logger.error(f"[IMG] Arquivo inexistente: {caminho}")
+        raise FileNotFoundError(f"Imagem não encontrada: {img}")
+
+    acao = "localizar+clicar" if clicar else "localizar"
+    logger.info(
+        f"[IMG] Aguardando '{img}' ({acao}, timeout={timeout}s, confidence={confidence})..."
+    )
+
+    inicio = time.time()
+    while time.time() - inicio < timeout:
+        try:
+            pos = pyautogui.locateCenterOnScreen(caminho, confidence=confidence)
+            if pos:
+                decorrido = time.time() - inicio
+                logger.info(
+                    f"[IMG] '{img}' encontrada em x={pos.x}, y={pos.y} ({decorrido:.1f}s)"
+                )
+                if clicar:
+                    _clicar_erratico(pos.x, pos.y)
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+
+    logger.info(f"[IMG] '{img}' NÃO apareceu dentro de {timeout}s")
+    return False
+
+
+def clicar_imagem(img: str, erro: str, timeout: float = 40):
+    """Localiza e clica com comportamento humano; levanta exceção se não encontrar."""
+    logger.info(f"[CLIQUE] Tentando clicar em '{img}' (timeout={timeout}s)...")
+    inicio = time.time()
+    if not esperar_imagem(img, timeout=timeout, clicar=True):
+        logger.error(f"[CLIQUE] FALHA em '{img}' após {timeout}s → {erro}")
+        raise Exception(erro)
+    logger.info(f"[CLIQUE] OK em '{img}' ({time.time() - inicio:.1f}s)")
+
+
+# =============================================================================
+# Seleção de certificado
+# =============================================================================
+
+def selecionar_certificado(certificado_id: int) -> bool:
+    """Seleciona o certificado na janela de seleção do Windows.
+
+    Aceita dois modos automaticamente:
+      - Se `certificado_id` estiver em MAPA_CERTIFICADOS → resolve a posição pelo mapa.
+      - Caso contrário → interpreta `certificado_id` como posição direta na janela.
+        Isso permite que o session_renewer passe `posicao_windows` sem conversão.
+
+    Navega pela lista com teclas de seta e confirma com Enter.
+    """
+    logger.info(f"[CERT] Iniciando seleção | certificado_id={certificado_id}")
+
+    if certificado_id in MAPA_CERTIFICADOS:
+        posicao = MAPA_CERTIFICADOS[certificado_id]
+        logger.info(f"[CERT] id={certificado_id} → posição {posicao} (via MAPA_CERTIFICADOS)")
+    else:
+        # Posição direta (enviada pelo session_renewer via campo posicao_windows)
+        posicao = certificado_id
+        logger.info(
+            f"[CERT] id={certificado_id} não está no mapa — "
+            f"interpretando como posição direta na janela"
+        )
+
+    logger.info("[CERT] Aguardando 14s para a janela de seleção abrir...")
+    time.sleep(14)
+    logger.info("[CERT] Popup de certificados aberto")
+    time.sleep(2)
+
+    logger.info(f"[CERT] Descendo {posicao - 1} posição(ões) até a posição {posicao}")
+    for i in range(posicao - 1):
+        pyautogui.press("down")
+        logger.info(f"[CERT] [TECLA] Down {i + 1}/{posicao - 1}")
+        time.sleep(0.2)
+
+    logger.info("[CERT] [TECLA] Enter (confirmar certificado)")
+    pyautogui.press("enter")
+    logger.info(f"[CERT] Posição {posicao} selecionada (id_original={certificado_id})")
+    return True
+
+
+# =============================================================================
+# Detecção de hCaptcha
+# =============================================================================
+
+def _captcha_visivel(timeout_s: float = 10.0, intervalo_s: float = 1.0) -> bool:
+    """Detecta o desafio hCaptcha por comparação de imagem multi-escala."""
+    from pathlib import Path
+    from PIL import Image
+
+    _SCALES = [
+        float(s)
+        for s in os.getenv(
+            "HCAPTCHA_MATCH_SCALES", "0.85,0.9,0.95,1.0,1.05,1.1,1.15"
+        ).split(",")
+    ]
+
+    pasta     = Path(HCAPTCHA_REF_DIR)
+    refs_base = []
+    if pasta.is_dir():
+        for p in sorted(pasta.glob("*.png")):
+            try:
+                refs_base.append(Image.open(p).convert("RGB"))
+            except Exception as e:
+                logger.warning(f"[CAPTCHA] Não abri referência '{p}': {e}")
+
+    if not refs_base:
+        logger.warning(
+            f"[CAPTCHA] Nenhuma imagem de referência em '{HCAPTCHA_REF_DIR}' "
+            f"— pulando detecção."
+        )
+        return False
+
+    variacoes = []
+    for img in refs_base:
+        w, h = img.size
+        for escala in _SCALES:
+            if escala == 1.0:
+                variacoes.append(img)
+            else:
+                variacoes.append(
+                    img.resize((max(1, round(w * escala)), max(1, round(h * escala))))
+                )
+
+    logger.info(
+        f"[CAPTCHA] {len(refs_base)} imagem(ns) × {len(_SCALES)} escalas "
+        f"= {len(variacoes)} variações."
+    )
+
+    fim = time.time() + timeout_s
+    while time.time() < fim:
+        try:
+            tela = pyautogui.screenshot()
+        except Exception as e:
+            logger.warning(f"[CAPTCHA] Falha ao tirar print: {e}")
+            time.sleep(intervalo_s)
+            continue
+
+        for ref in variacoes:
+            try:
+                if pyautogui.locate(ref, tela, confidence=HCAPTCHA_MATCH_CONFIDENCE, grayscale=True):
+                    logger.info("[CAPTCHA] hCaptcha detectado na tela.")
+                    return True
+            except Exception:
+                continue
+
+        time.sleep(intervalo_s)
+
+    logger.info(f"[CAPTCHA] hCaptcha não apareceu (timeout {timeout_s:.0f}s).")
+    return False
+
+
+# =============================================================================
+# Helpers internos de captcha
+# =============================================================================
+
+def _extrair_sitekey_via_cdp() -> tuple[str, str, str, str] | None:
+    """Retorna (sitekey, page_url, user_agent, ws_url) via CDP."""
+    import urllib.request, json
+
+    try:
+        with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
+            tabs = json.loads(r.read())
+    except Exception as e:
+        logger.warning(f"[CAPTCHA] CDP /json falhou: {e}")
+        return None
+
+    ws_url   = None
+    page_url = None
+    for tab in tabs:
+        if tab.get("type") == "page" and tab.get("url", "").startswith("http"):
+            ws_url   = tab.get("webSocketDebuggerUrl")
+            page_url = tab.get("url")
+            break
+
+    if not ws_url:
+        logger.warning("[CAPTCHA] Nenhuma aba encontrada via CDP")
+        return None
+
+    try:
+        import websocket
+    except ImportError:
+        logger.error("[CAPTCHA] websocket-client não instalado: pip install websocket-client")
+        return None
+
+    js_sitekey = """
+    (function buscar(doc, prof) {
+        if (prof > 5) return '';
+        try {
+            var el = doc.querySelector('[data-sitekey]');
+            if (el) { var sk = el.getAttribute('data-sitekey'); if (sk) return sk; }
+        } catch(e) {}
+        var iframes = Array.from(doc.querySelectorAll('iframe') || []);
+        for (var f of iframes) {
+            var src = f.src || '';
+            if (src.includes('hcaptcha')) {
+                var m = src.match(/sitekey=([^&]+)/);
+                if (m) return m[1];
+            }
+        }
+        for (var f of iframes) {
+            try { var r = buscar(f.contentDocument, prof+1); if (r) return r; } catch(e) {}
+        }
+        return '';
+    })(document, 0)
+    """
+
+    try:
+        ws = websocket.create_connection(ws_url, timeout=5)
+        ws.send(json.dumps({
+            "id": 1,
+            "method": "Runtime.evaluate",
+            "params": {"expression": js_sitekey, "returnByValue": True},
+        }))
+        result   = json.loads(ws.recv())
+        ws.close()
+        sitekey  = result.get("result", {}).get("result", {}).get("value", "")
+    except Exception as e:
+        logger.warning(f"[CAPTCHA] Falha ao extrair sitekey via CDP: {e}")
+        return None
+
+    if not sitekey:
+        logger.warning("[CAPTCHA] sitekey não encontrada no DOM")
+        return None
+
+    try:
+        ws = websocket.create_connection(ws_url, timeout=5)
+        ws.send(json.dumps({
+            "id": 2,
+            "method": "Runtime.evaluate",
+            "params": {"expression": "navigator.userAgent", "returnByValue": True},
+        }))
+        ua_result  = json.loads(ws.recv())
+        ws.close()
+        user_agent = ua_result.get("result", {}).get("result", {}).get("value", "")
+    except Exception as e:
+        logger.warning(f"[CAPTCHA] Falha ao extrair userAgent: {e}")
+        user_agent = ""
+
+    logger.info(f"[CAPTCHA] sitekey={sitekey} | url={page_url}")
+    return sitekey, page_url, user_agent, ws_url
+
+
+def _polling_captcha_api(sitekey: str, page_url: str, user_agent: str, prefixo: str) -> str | None:
+    """Submete o captcha para a API e faz polling até obter o token.
+    Retorna o token ou None em caso de falha/timeout."""
+    try:
+        resp = requests.post(
+            CAPTCHA_API_URL,
+            json={
+                "type":      "hcaptcha",
+                "sitekey":   sitekey,
+                "pageUrl":   page_url,
+                "userAgent": user_agent,
+                "useProxy":  True,
+            },
+            headers={"x-api-key": CAPTCHA_API_KEY},
+            timeout=10,
+            verify=False,
+        )
+        resp.raise_for_status()
+        job_id = resp.json().get("jobId")
+    except Exception as e:
+        logger.error(f"[{prefixo}] Falha ao submeter para API: {e}")
+        return None
+
+    if not job_id:
+        logger.error(f"[{prefixo}] API não retornou jobId.")
+        return None
+
+    logger.info(f"[{prefixo}] jobId={job_id} — aguardando resolução...")
+
+    fim = time.time() + CAPTCHA_TIMEOUT_S
+    while time.time() < fim:
+        time.sleep(CAPTCHA_POLL_INTERVAL_S)
+        try:
+            data = requests.get(
+                f"{CAPTCHA_API_URL}/{job_id}",
+                headers={"x-api-key": CAPTCHA_API_KEY},
+                timeout=10,
+                verify=False,
+            ).json()
+        except Exception as e:
+            logger.warning(f"[{prefixo}] Erro no polling: {e}")
+            continue
+
+        status = data.get("status")
+        logger.info(f"[{prefixo}] status={status}")
+        if status == "completed":
+            return data.get("token")
+        if status == "failed":
+            logger.error(f"[{prefixo}] API falhou: {data.get('reason')}")
+            return None
+
+    logger.error(f"[{prefixo}] Timeout aguardando token ({CAPTCHA_TIMEOUT_S}s).")
+    return None
+
+
+def _injetar_token_via_cdp(js_inject: str, ws_url: str, prefixo: str) -> bool:
+    """Executa js_inject no contexto da aba via CDP WebSocket. Retorna True em sucesso."""
+    from websocket import create_connection
+    try:
+        ws = create_connection(ws_url, timeout=5)
+        ws.send(json.dumps({
+            "id": 3,
+            "method": "Runtime.evaluate",
+            "params": {"expression": js_inject, "returnByValue": True},
+        }))
+        result = json.loads(ws.recv())
+        ws.close()
+
+        exc = result.get("result", {}).get("exceptionDetails")
+        if exc:
+            logger.warning(f"[{prefixo}] Exceção JS durante injeção: {exc}")
+            return False
+
+        valor = result.get("result", {}).get("result", {}).get("value", "{}")
+        info  = json.loads(valor)
+        for linha in info.get("log", []):
+            logger.info(f"[{prefixo}] [JS] {linha}")
+
+        if not info.get("ok"):
+            logger.error(f"[{prefixo}] Falha na injeção: {info.get('motivo')}")
+            return False
+
+        logger.info(f"[{prefixo}] Token processado com sucesso.")
+        return True
+
+    except Exception as e:
+        logger.error(f"[{prefixo}] Falha ao injetar token via CDP: {e}")
+        return False
+
+
+# =============================================================================
+# Resolução de captcha — eCAC (PASSO 3: captcha na página de login do eCAC)
+# =============================================================================
+
+def _resolver_e_injetar_captcha_ecac() -> bool:
+    """Resolve hCaptcha e injeta o token na página de login do eCAC.
+
+    O eCAC usa data-callback="submitGovBr". Chamamos essa função diretamente
+    com o token, após preencher o campo h-captcha-response no DOM.
+    """
+    dados = _extrair_sitekey_via_cdp()
+    if not dados:
+        return False
+    sitekey, page_url, user_agent, ws_url = dados
+
+    token = _polling_captcha_api(sitekey, page_url, user_agent, "CAPTCHA-ECAC")
+    if not token:
+        return False
+
+    logger.info(f"[CAPTCHA-ECAC] Token obtido (primeiros 40 chars): {token[:40]}...")
+
+    js_inject = f"""
+    (function() {{
+        var t = {json.dumps(token)};
+        var log = [];
+
+        // Preenche o campo h-captcha-response ANTES de chamar o callback
+        // (o servidor valida o campo do DOM, não o argumento da função)
+        var campo = document.querySelector('textarea[name="h-captcha-response"]')
+                 || document.querySelector('[name="h-captcha-response"]');
+        if (campo) {{
+            campo.value = t;
+            log.push('token setado no textarea h-captcha-response (id=' + campo.id + ')');
+        }} else {{
+            log.push('AVISO: textarea h-captcha-response não encontrado no DOM');
+        }}
+
+        // Chama o callback nativo do eCAC
+        if (typeof window.submitGovBr === 'function') {{
+            log.push('chamando window.submitGovBr(token)');
+            try {{
+                window.submitGovBr(t);
+                return JSON.stringify({{ ok: true, log: log }});
+            }} catch (e) {{
+                log.push('exceção ao chamar submitGovBr: ' + e.message);
+                return JSON.stringify({{ ok: false, motivo: 'exceção em submitGovBr', log: log }});
+            }}
+        }}
+
+        // Fallback: clica no botão ou submete o form
+        log.push('submitGovBr não encontrada — fallback via clique no botão');
+        var btn = document.querySelector('input[type="image"][onclick*="validarHcaptcha"]');
+        if (btn) {{
+            log.push('clicando no botão Acesso Gov BR');
+            btn.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true }}));
+        }} else if (campo) {{
+            var form = campo.closest('form');
+            if (form) {{
+                log.push('form.submit() no form loginCert');
+                form.submit();
+            }} else {{
+                return JSON.stringify({{ ok: false, motivo: 'nenhum botão/form encontrado', log: log }});
+            }}
+        }} else {{
+            return JSON.stringify({{ ok: false, motivo: 'campo e botão não encontrados', log: log }});
+        }}
+
+        return JSON.stringify({{ ok: true, log: log }});
+    }})()
+    """
+    return _injetar_token_via_cdp(js_inject, ws_url, "CAPTCHA-ECAC")
+
+
+# =============================================================================
+# Resolução de captcha — SSO gov.br (PASSO 5: captcha pós-certificado)
+# =============================================================================
+
+def _resolver_e_injetar_captcha() -> bool:
+    """Resolve hCaptcha e injeta o token na página do SSO acesso.gov.br.
+
+    Monta um POST cru para certificado.<host>/login com os campos exatos
+    capturados em uma resolução manual bem-sucedida. No eCAC (fallback),
+    usa o mecanismo genérico de callback + field injection.
+    """
+    dados = _extrair_sitekey_via_cdp()
+    if not dados:
+        return False
+    sitekey, page_url, user_agent, ws_url = dados
+
+    token = _polling_captcha_api(sitekey, page_url, user_agent, "CAPTCHA-SSO")
+    if not token:
+        return False
+
+    logger.info(f"[CAPTCHA-SSO] Token obtido (primeiros 40 chars): {token[:40]}...")
+
+    js_inject = f"""
+    (function() {{
+        var t = {json.dumps(token)};
+        var log = [];
+
+        // Estratégia 1: SSO gov.br — POST cru reverso-engenheirado
+        try {{
+            var host = window.location.hostname || '';
+            if (host.endsWith('acesso.gov.br')) {{
+                var csrfEl    = document.querySelector('[name="_csrf"]');
+                var captchaEl = document.querySelector('[name="h-captcha-response"]');
+                if (csrfEl && captchaEl) {{
+                    var params   = new URLSearchParams(window.location.search);
+                    var clientId = params.get('client_id') || '';
+                    var authId   = params.get('authorization_id') || '';
+                    if (clientId && authId) {{
+                        var hostSemSub = host.replace(/^certificado\\./, '');
+                        var url = 'https://certificado.' + hostSemSub + '/login?client_id='
+                            + encodeURIComponent(clientId)
+                            + '&authorization_id=' + encodeURIComponent(authId);
+
+                        var form = document.createElement('form');
+                        form.method = 'POST';
+                        form.action = url;
+                        form.style.display = 'none';
+
+                        var campos = {{
+                            accountId: '',
+                            _csrf: csrfEl.value || '',
+                            operation: 'login-certificate',
+                            'h-captcha-response': t,
+                        }};
+                        Object.keys(campos).forEach(function(nome) {{
+                            var inp = document.createElement('input');
+                            inp.type  = 'hidden';
+                            inp.name  = nome;
+                            inp.value = campos[nome];
+                            form.appendChild(inp);
+                        }});
+
+                        document.body.appendChild(form);
+                        log.push('SSO: POST cru → ' + url + ' (operation=login-certificate)');
+                        form.submit();
+                        return JSON.stringify({{ ok: true, log: log }});
+                    }} else {{
+                        log.push('SSO: client_id/authorization_id ausentes na URL — fallback');
+                    }}
+                }} else {{
+                    log.push('SSO: campos _csrf/h-captcha-response não encontrados — fallback');
+                }}
+            }}
+        }} catch (e) {{
+            log.push('SSO: exceção na estratégia de POST cru: ' + e.message);
+        }}
+
+        // Estratégia 2: fallback genérico (eCAC ou SSO sem os campos acima)
+        var campo = document.querySelector('textarea[name="h-captcha-response"]')
+                 || document.querySelector('[name="h-captcha-response"]')
+                 || document.querySelector('[name="g-recaptcha-response"]');
+
+        if (!campo) {{
+            return JSON.stringify({{ ok: false, motivo: 'campo h-captcha-response não encontrado', log: log }});
+        }}
+        campo.value = t;
+        log.push('fallback: token setado em name=' + campo.name);
+
+        var widget = document.querySelector('.h-captcha,[data-sitekey]');
+        var cb     = widget && widget.getAttribute('data-callback');
+        if (cb && typeof window[cb] === 'function') {{
+            log.push('fallback: disparando callback ' + cb);
+            window[cb](t);
+            return JSON.stringify({{ ok: true, log: log }});
+        }}
+
+        var form2     = campo.closest('form');
+        var btnSubmit = document.querySelector('#login-certificate')
+                     || (form2 && form2.querySelector('button[type="submit"], input[type="submit"]'));
+        if (btnSubmit) {{
+            log.push('fallback: clicando no botão ' + (btnSubmit.id || btnSubmit.type));
+            btnSubmit.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true }}));
+        }} else if (form2) {{
+            log.push('fallback: form.submit() puro');
+            form2.submit();
+        }} else {{
+            return JSON.stringify({{ ok: false, motivo: 'nenhum form/botão encontrado', log: log }});
+        }}
+
+        return JSON.stringify({{ ok: true, log: log }});
+    }})()
+    """
+    return _injetar_token_via_cdp(js_inject, ws_url, "CAPTCHA-SSO")
+
+
+# =============================================================================
+# Exceções de domínio
+# =============================================================================
+
+class SemProcuracaoError(Exception):
+    """CNPJ sem procuração eletrônica — nenhum documento é baixável."""
+
+
+# =============================================================================
+# Troca de perfil
+# =============================================================================
+
+_VARIANTES_ALTERAR_PERFIL = [
+    "alterar_perfil_de_acesso_1.png",
+    "alterar_perfil_de_acesso_2.png",
+    "alterar_perfil_de_acesso_3.png",
+    "alterar_perfil_de_acesso_4.png",
+    "alterar_perfil_de_acesso_5.png",
+]
+
+
+def _clicar_alterar_perfil_de_acesso(erro_msg: str):
+    """Itera pelas variantes de 'alterar perfil de acesso' e clica na primeira."""
+    for variante in _VARIANTES_ALTERAR_PERFIL:
+        logger.info(f"[PERFIL] Tentando variante '{variante}'...")
+        if esperar_imagem(variante, timeout=10, clicar=True):
+            logger.info(f"[PERFIL] Variante '{variante}' encontrada e clicada.")
+            return
+    raise Exception(erro_msg)
+
+
+def _trocar_perfil_cnpj(cnpj: str):
+    clicar_imagem("alterar_perfil.png", "Botão alterar perfil não encontrado")
+    _clicar_alterar_perfil_de_acesso(
+        "Nenhuma variante de 'alterar perfil de acesso' encontrada ao abrir modal"
+    )
+
+    for i in range(4):
+        time.sleep(1)
+        pyautogui.press("tab")
+        logger.info(f"[PERFIL] Tab {i + 1}/4")
+
+    time.sleep(1)
+    pyautogui.hotkey("ctrl", "a")
+    pyautogui.write(cnpj)
+    pyautogui.press("tab")
+    pyautogui.press("enter")
+    time.sleep(8)
+
+    if esperar_imagem("sem_procuracao.png", timeout=5):
+        salvar_screenshot("sem_procuracao")
+        logger.info("[PERFIL] Sem procuração — fechando modal...")
+        _clicar_alterar_perfil_de_acesso(
+            "Não foi possível fechar o modal de perfil (sem procuração)"
+        )
+        time.sleep(0.5)
+        pyautogui.press("tab")
+        time.sleep(1)
+        pyautogui.press("enter")
+        time.sleep(2)
+        raise SemProcuracaoError(
+            f"CNPJ {cnpj} não possui procuração eletrônica no eCAC."
+        )
+
+
+# =============================================================================
+# Fluxo principal de login
+# =============================================================================
+
+def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> bool:
+    """Login gov.br via certificado digital com retry e resolução de captcha.
+
+    Fluxo:
+        eCAC login → (captcha eCAC?) → SSO gov.br → (captcha SSO?) →
+        diálogo nativo de certificado → portal eCAC → (troca de perfil?)
+
+    Parâmetros
+    ----------
+    cnpj : str
+        CNPJ do procurado. Passado vazio ("") pelo session_renewer — nesse
+        caso a troca de perfil (PASSO 7) é pulada.
+    certificado_id : int
+        ID lógico (chave de MAPA_CERTIFICADOS) ou posição direta na janela
+        de seleção. O session_renewer passa `posicao_windows` diretamente.
+    max_tentativas : int
+        Número máximo de tentativas antes de levantar RuntimeError.
+
+    Retorna True em caso de sucesso.
+    Levanta SemProcuracaoError ou RuntimeError em falha fatal.
+    """
+    logger.info(f"[LOGIN] Iniciando. CNPJ='{cnpj}' | certificado_id={certificado_id}")
+
+    for tentativa in range(1, max_tentativas + 1):
+        logger.info(f"[LOGIN] === Tentativa {tentativa}/{max_tentativas} ===")
+
+        # ── PASSO 1: abre o Chrome ────────────────────────────────────────────
+        logger.info("[LOGIN] [PASSO 1] Abrindo o Google Chrome")
+        if not abrir_chrome():
+            raise RuntimeError("Chrome não encontrado em nenhum caminho padrão.")
+
+        # Diagnóstico CDP logo após a abertura (ajuda a depurar timing)
+        dados_teste = _extrair_sitekey_via_cdp()
+        if dados_teste:
+            sitekey_t, page_url_t, ua_t, ws_url_t = dados_teste
+            logger.info(f"[LOGIN] [CDP] sitekey={sitekey_t} | page_url={page_url_t}")
+        else:
+            logger.warning("[LOGIN] [CDP] sitekey não encontrada na página atual (normal se o captcha ainda não apareceu).")
+
+        # ── PASSO 2: clica em 'Entrar com gov.br' ────────────────────────────
+        logger.info("[LOGIN] [PASSO 2] Clicar em 'Entrar com gov.br'")
+        clicar_imagem("entra_gov.png", "Botão 'Entrar com gov.br' não encontrado")
+        time.sleep(12)
+
+        # ── PASSO 3: captcha inicial no eCAC ─────────────────────────────────
+        logger.info("[LOGIN] [PASSO 3] Verificando captcha inicial (eCAC)...")
+        if _captcha_visivel(timeout_s=8):
+            logger.info("[LOGIN] Captcha eCAC detectado — resolvendo com _resolver_e_injetar_captcha_ecac...")
+            if not _resolver_e_injetar_captcha_ecac():
+                logger.warning("[LOGIN] Captcha eCAC não resolvido — reiniciando.")
+                salvar_screenshot("captcha_ecac_falhou", tentativa)
+                _fechar_chrome_e_aguardar()
+                continue
+            time.sleep(12)
+
+        # ── Verificação: deve estar no SSO agora ──────────────────────────────
+        time.sleep(8)
+        url = _ler_url_atual()
+        if url is None or not _esta_no_sso(url):
+            logger.warning(f"[LOGIN] Esperava SSO, mas URL é '{url}' — reiniciando.")
+            salvar_screenshot("aguardava_sso", tentativa)
+            _fechar_chrome_e_aguardar()
+            continue
+        logger.info(f"[LOGIN] SSO confirmado: {url}")
+
+        # ── PASSO 4: clica em 'Seu certificado digital' ───────────────────────
+        logger.info("[LOGIN] [PASSO 4] Clicar em 'Seu certificado digital'")
+        clicar_imagem("seu_certificado.png", "Botão 'Certificado digital' não encontrado")
+        time.sleep(12)
+
+        # ── PASSO 5: captcha pós-certificado (SSO) ────────────────────────────
+        logger.info("[LOGIN] [PASSO 5] Verificando captcha pós-certificado (SSO)...")
+        if _captcha_visivel(timeout_s=8):
+            logger.info("[LOGIN] Captcha SSO detectado — resolvendo com _resolver_e_injetar_captcha...")
+            if not _resolver_e_injetar_captcha():
+                logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
+                salvar_screenshot("captcha_sso_falhou", tentativa)
+                _fechar_chrome_e_aguardar()
+                continue
+            time.sleep(8)
+
+        # ── PASSO 6: diálogo nativo de seleção de certificado ────────────────
+        logger.info("[LOGIN] [PASSO 6] Selecionando o certificado")
+        selecionar_certificado(certificado_id)
+        time.sleep(8)
+
+        # ── Verificação: deve estar no portal eCAC agora ──────────────────────
+        url = _ler_url_atual()
+        if url is None or not _esta_no_portal_ecac(url):
+            logger.warning(f"[LOGIN] Esperava portal eCAC, mas URL é '{url}' — reiniciando.")
+            salvar_screenshot("aguardava_portal", tentativa)
+            _fechar_chrome_e_aguardar()
+            continue
+        logger.info(f"[LOGIN] Portal eCAC confirmado: {url}")
+
+        # ─────────────────────────────────────────── Login realizado ──────────
+
+        # ── PASSO 7 (opcional): troca de perfil para CNPJ ────────────────────
+        if cnpj:
+            logger.info(f"[LOGIN] [PASSO 7] Trocando perfil para CNPJ={cnpj}")
+            _trocar_perfil_cnpj(cnpj)
+
+        logger.info("[LOGIN] Login finalizado com sucesso.")
+        return True
+
+    raise RuntimeError(
+        f"[LOGIN] Fluxo falhou após {max_tentativas} tentativa(s) sem concluir o login."
+    )
+
+
+# =============================================================================
+# Entry point (uso standalone)
+# =============================================================================
+
+def main():
+    """Lê as variáveis definidas em CONFIGURAÇÃO (topo do arquivo) e executa o login."""
+    global logger
+    logger = criar_logger(LOG_ID)
+
+    logger.info("=" * 60)
+    logger.info(
+        f"standalone_login.py | CNPJ={CNPJ} | "
+        f"certificado_id={CERTIFICADO_ID} | tentativas={TENTATIVAS}"
+    )
+    logger.info("=" * 60)
+    logar_resolucao_tela()
+
+    try:
+        sucesso = executar_login(
+            cnpj=CNPJ,
+            certificado_id=CERTIFICADO_ID,
+            max_tentativas=TENTATIVAS,
+        )
+        if sucesso:
+            logger.info("RESULTADO: SUCESSO — login e seleção de certificado concluídos.")
+            print("\nResultado: SUCESSO. Login concluído e portal eCAC aberto.")
+            sys.exit(0)
+
+    except SemProcuracaoError as e:
+        logger.error(f"RESULTADO: SEM PROCURAÇÃO — {e}")
+        print(f"\nResultado: SEM PROCURAÇÃO para CNPJ {CNPJ}.")
+        sys.exit(2)
+
+    except Exception as e:
+        logger.error(f"RESULTADO: FALHA — {e}")
+        logger.debug(traceback.format_exc())
+        print(f"\nResultado: FALHA no login. Detalhe: {e}")
+        print("Veja o log em:", os.path.join(LOGS_DIR, f"log_{LOG_ID}.txt"))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

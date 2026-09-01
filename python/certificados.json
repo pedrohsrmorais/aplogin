@@ -1,0 +1,37 @@
+[
+  {
+    "id": 1,
+    "posicao_windows": 1,
+    "nome": "Studio Agro"
+  },
+  {
+    "id": 2,
+    "posicao_windows": 2,
+    "nome": "Studio Varejo"
+  },
+  {
+    "id": 3,
+    "posicao_windows": 3,
+    "nome": "Braga Monteiro"
+  },
+  {
+    "id": 4,
+    "posicao_windows": 4,
+    "nome": "SpaceW"
+  },
+  {
+    "id": 5,
+    "posicao_windows": 5,
+    "nome": "Aliaca Legal"
+  },
+  {
+    "id": 6,
+    "posicao_windows": 6,
+    "nome": "Audit Tecnologia"
+  },
+  {
+    "id": 7,
+    "posicao_windows": 7,
+    "nome": "Studio Store"
+  }
+]

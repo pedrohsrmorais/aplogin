@@ -1,6 +1,6 @@
 {
   "id": 5,
-  "nome": "Aliaca Legal",
+  "nome": "SpaceW",
   "posicao_windows": 5,
   "status": "inactive",
   "logged_in_at": null,
@@ -9,5 +9,5 @@
   "error_message": "Session inicializada — login ainda não realizado",
   "cookies": null,
   "total_cookies": 0,
-  "created_at": "2026-09-01T13:58:47.450533+00:00"
+  "created_at": "2026-09-01T17:49:34.279106+00:00"
 }

@@ -6,7 +6,7 @@
  */
 
 const express = require("express");
-const apiRoutes = require("./src/routes/api.routes");
+const apiRoutes = require("./routes/api.routes");
 
 const app  = express();
 const PORT = process.env.PORT || 3067;

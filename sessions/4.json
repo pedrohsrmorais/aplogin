@@ -1,6 +1,6 @@
 {
   "id": 4,
-  "nome": "SpaceW",
+  "nome": "Braga Monteiro",
   "posicao_windows": 4,
   "status": "inactive",
   "logged_in_at": null,
@@ -9,5 +9,5 @@
   "error_message": "Session inicializada — login ainda não realizado",
   "cookies": null,
   "total_cookies": 0,
-  "created_at": "2026-09-01T13:58:47.450130+00:00"
+  "created_at": "2026-09-01T17:49:34.277417+00:00"
 }

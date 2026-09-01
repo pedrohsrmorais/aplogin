@@ -1,6 +1,6 @@
 {
   "id": 7,
-  "nome": "Studio Store",
+  "nome": "Alianca",
   "posicao_windows": 7,
   "status": "inactive",
   "logged_in_at": null,
@@ -9,5 +9,5 @@
   "error_message": "Session inicializada — login ainda não realizado",
   "cookies": null,
   "total_cookies": 0,
-  "created_at": "2026-09-01T13:58:47.451293+00:00"
+  "created_at": "2026-09-01T17:49:34.283468+00:00"
 }

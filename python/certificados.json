@@ -2,36 +2,47 @@
   {
     "id": 1,
     "posicao_windows": 1,
-    "nome": "Studio Agro"
+    "nome": "Studio Audit"
   },
   {
     "id": 2,
     "posicao_windows": 2,
-    "nome": "Studio Varejo"
+    "nome": "Studio Agro"
   },
   {
     "id": 3,
     "posicao_windows": 3,
-    "nome": "Braga Monteiro"
+    "nome": "Studio Varejo"
   },
   {
     "id": 4,
     "posicao_windows": 4,
-    "nome": "SpaceW"
+    "nome": "Braga Monteiro"
   },
   {
     "id": 5,
     "posicao_windows": 5,
-    "nome": "Aliaca Legal"
+    "nome": "SpaceW"
   },
   {
     "id": 6,
     "posicao_windows": 6,
-    "nome": "Audit Tecnologia"
+    "nome": "Studio Bank"
   },
   {
     "id": 7,
     "posicao_windows": 7,
+    "nome": "Alianca"
+  },
+  {
+    "id": 8,
+    "posicao_windows": 8,
+    "nome": "Audit Tecnologia"
+  },
+  {
+    "id": 9,
+    "posicao_windows": 9,
     "nome": "Studio Store"
   }
+
 ]

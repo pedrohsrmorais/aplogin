@@ -1,6 +1,6 @@
 {
   "id": 6,
-  "nome": "Audit Tecnologia",
+  "nome": "Studio Bank",
   "posicao_windows": 6,
   "status": "inactive",
   "logged_in_at": null,
@@ -9,5 +9,5 @@
   "error_message": "Session inicializada — login ainda não realizado",
   "cookies": null,
   "total_cookies": 0,
-  "created_at": "2026-09-01T13:58:47.450939+00:00"
+  "created_at": "2026-09-01T17:49:34.281792+00:00"
 }

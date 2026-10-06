@@ -4,9 +4,9 @@
   "posicao_windows": 4,
   "status": "inactive",
   "logged_in_at": null,
-  "last_verified_at": null,
+  "last_verified_at": "2026-10-06T18:59:18.240117+00:00",
   "last_used_at": null,
-  "error_message": "Session inicializada — login ainda não realizado",
+  "error_message": "Sem cookies salvos",
   "cookies": null,
   "total_cookies": 0,
   "created_at": "2026-09-01T17:49:34.277417+00:00"

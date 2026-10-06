@@ -2,11 +2,11 @@
   "id": 2,
   "nome": "Studio Agro",
   "posicao_windows": 2,
-  "status": "active",
+  "status": "inactive",
   "logged_in_at": "2026-09-01T17:53:48.449321+00:00",
-  "last_verified_at": "2026-09-01T17:53:48.449321+00:00",
+  "last_verified_at": "2026-10-06T18:59:18.211910+00:00",
   "last_used_at": null,
-  "error_message": null,
+  "error_message": "Redirecionado para login: https://cav.receita.fazenda.gov.br/autenticacao/login",
   "cookies": [
     {
       "nome": "ECAC_NONCE_GOVBR",

@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright
 # CONFIGURAÇÃO — edite antes de rodar
 # =============================================================================
 
-API_BASE_URL = "https://full-animals-play.loca.lt/api"
+API_BASE_URL = "https://early-apples-eat.loca.lt/api"
 API_SECRET   = "naruto_ep_48_e_49"
 
 ECAC_URL     = "https://cav.receita.fazenda.gov.br/"
@@ -60,7 +60,7 @@ def buscar_session(session_id: int | None) -> dict:
 
     while tentativas < max_tentativas:
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=10)
+            resp = requests.get(url, headers=HEADERS, timeout=50)
         except requests.exceptions.ConnectionError:
             print(f"[API] ERRO: Não foi possível conectar em {API_BASE_URL}")
             print("[API] Verifique se a API está rodando e o IP/porta estão corretos.")

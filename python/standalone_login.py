@@ -1031,7 +1031,29 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
 
         # ── PASSO 2: clica em 'Entrar com gov.br' ────────────────────────────
         logger.info("[LOGIN] [PASSO 2] Clicar em 'Entrar com gov.br'")
-        clicar_imagem("entra_gov.png", "Botão 'Entrar com gov.br' não encontrado")
+        _VARIANTES_ENTRA_GOV = [
+            "entra_gov.png",
+            "entra_gov_1.png",
+            "entra_gov_2.png",
+            "entra_gov_3.png",
+        ]
+        _botao_gov_encontrado = False
+        for _variante_gov in _VARIANTES_ENTRA_GOV:
+            _caminho_variante = os.path.join(IMG_DIR, _variante_gov)
+            if not os.path.exists(_caminho_variante):
+                continue
+            logger.info(f"[LOGIN] [PASSO 2] Tentando variante '{_variante_gov}'...")
+            if esperar_imagem(_variante_gov, timeout=15, clicar=True):
+                logger.info(f"[LOGIN] [PASSO 2] Botão encontrado via '{_variante_gov}'.")
+                _botao_gov_encontrado = True
+                break
+
+        if not _botao_gov_encontrado:
+            logger.error("[LOGIN] [PASSO 2] Nenhuma variante de entra_gov encontrada.")
+            salvar_screenshot("passo2_falhou", tentativa)
+            _fechar_chrome_e_aguardar()
+            continue
+
         time.sleep(12)
 
         # ── PASSO 3: captcha inicial no eCAC ─────────────────────────────────

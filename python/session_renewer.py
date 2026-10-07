@@ -42,14 +42,38 @@ SESSIONS_DIR.mkdir(exist_ok=True)
 
 CDP_URL = "http://localhost:9222"
 
+# ── Argparse (antecipado para configurar o log com o job_id) ─────────────────
+
+parser = argparse.ArgumentParser(description="Renova sessions eCAC inativas")
+parser.add_argument(
+    "--force",
+    action="store_true",
+    help="Renova TODAS as sessions, incluindo as já ativas",
+)
+parser.add_argument(
+    "--session-id",
+    type=int,
+    default=None,
+    help="Renova apenas a session com este ID",
+)
+parser.add_argument(
+    "--job-id",
+    type=str,
+    default=None,
+    help="ID do job para nomear o arquivo de log (ex: a1b2c3d4)",
+)
+args = parser.parse_args()
+
 # ── Logger ────────────────────────────────────────────────────────────────────
+
+log_filename = f"session_renewer_{args.job_id}.log" if args.job_id else "session_renewer.log"
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
     handlers=[
         logging.StreamHandler(),
-        logging.FileHandler(LOGS_DIR / "session_renewer.log", encoding="utf-8"),
+        logging.FileHandler(LOGS_DIR / log_filename, encoding="utf-8"),
     ],
 )
 logger = logging.getLogger("session_renewer")
@@ -192,24 +216,13 @@ def renovar_session(path: Path, data: dict) -> bool:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="Renova sessions eCAC inativas")
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Renova TODAS as sessions, incluindo as já ativas",
-    )
-    parser.add_argument(
-        "--session-id",
-        type=int,
-        default=None,
-        help="Renova apenas a session com este ID",
-    )
-    args = parser.parse_args()
-
     sessions = listar_sessions_inativas(force=args.force, session_id=args.session_id)
     if not sessions:
         logger.info("Nenhuma session inativa encontrada.")
         return
+
+    if args.job_id:
+        logger.info(f"Job ID: {args.job_id}")
 
     modo = "TODAS (--force)" if args.force else "inativas"
     logger.info(f"Sessions {modo} para renovar: {len(sessions)}")

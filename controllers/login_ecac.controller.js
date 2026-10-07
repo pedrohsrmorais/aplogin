@@ -345,6 +345,31 @@ function verificarTodasSessions(req, res) {
   });
 }
 
+const LOGS_DIR     = path.resolve(__dirname, "../logs");
+const LOG_OUT      = path.join(LOGS_DIR, "api-out.log");
+const LOG_ERR      = path.join(LOGS_DIR, "api-error.log");
+
+function lerUltimasLinhas(filePath, n) {
+  try {
+    const conteudo = fs.readFileSync(filePath, "utf-8");
+    const linhas   = conteudo.split("\n").filter(Boolean);
+    return linhas.slice(-n);
+  } catch (e) {
+    return [];
+  }
+}
+
+function obterLogs(req, res) {
+  const n = parseInt(req.query.lines || "50", 10);
+
+  return res.json({
+    ok:    true,
+    lines: n,
+    out:   lerUltimasLinhas(LOG_OUT, n),
+    error: lerUltimasLinhas(LOG_ERR, n),
+  });
+}
+
 // ── Exports ───────────────────────────────────────────────────────────────────
 
 module.exports = {
@@ -353,4 +378,5 @@ module.exports = {
   obterSessionAtiva,
   forcarRenovacao,
   verificarTodasSessions,
+  obterLogs, 
 };

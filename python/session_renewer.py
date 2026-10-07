@@ -63,12 +63,7 @@ login_mod.logger = logger
 def agora_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
-
-def listar_sessions_inativas(force: bool = False) -> list[tuple[Path, dict]]:
-    """
-    Retorna lista de (path, data) das sessions inativas (ou todas se force=True),
-    ordenadas pelo campo 'id' numérico da session.
-    """
+def listar_sessions_inativas(force: bool = False, session_id: int = None) -> list[tuple[Path, dict]]:
     resultado = []
     for arquivo in sorted(SESSIONS_DIR.glob("*.json")):
         try:
@@ -77,14 +72,16 @@ def listar_sessions_inativas(force: bool = False) -> list[tuple[Path, dict]]:
             logger.error(f"Erro ao ler {arquivo.name}: {e}")
             continue
 
+        # Filtra pelo id específico se passado
+        if session_id is not None and data.get("id") != session_id:
+            continue
+
         status = data.get("status", "inactive")
         if force or status != "active":
             resultado.append((arquivo, data))
 
-    # Ordena pelo ID numérico da session
     resultado.sort(key=lambda x: x[1].get("id", 0))
     return resultado
-
 
 def extrair_cookies_via_playwright(porta: int = 9222) -> list[dict]:
     """
@@ -201,9 +198,15 @@ def main():
         action="store_true",
         help="Renova TODAS as sessions, incluindo as já ativas",
     )
+    parser.add_argument(
+        "--session-id",
+        type=int,
+        default=None,
+        help="Renova apenas a session com este ID",
+    )
     args = parser.parse_args()
 
-    sessions = listar_sessions_inativas(force=args.force)
+    sessions = listar_sessions_inativas(force=args.force, session_id=args.session_id)
     if not sessions:
         logger.info("Nenhuma session inativa encontrada.")
         return
@@ -211,25 +214,21 @@ def main():
     modo = "TODAS (--force)" if args.force else "inativas"
     logger.info(f"Sessions {modo} para renovar: {len(sessions)}")
 
-    sucessos  = 0
-    falhas    = 0
+    sucessos = 0
+    falhas   = 0
 
     for path, data in sessions:
         ok = renovar_session(path, data)
-
         if ok:
             sucessos += 1
         else:
             falhas += 1
-
-        # Pequena pausa entre logins para evitar bloqueios
         if len(sessions) > 1:
             logger.info("Aguardando 5s antes do próximo login...")
             time.sleep(5)
 
     logger.info(f"{'=' * 50}")
     logger.info(f"Renovação concluída | sucesso: {sucessos} | falhas: {falhas}")
-
 
 if __name__ == "__main__":
     main()

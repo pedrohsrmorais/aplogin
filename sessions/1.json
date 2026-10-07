@@ -2,11 +2,11 @@
   "id": 1,
   "nome": "Studio Audit",
   "posicao_windows": 1,
-  "status": "active",
+  "status": "inactive",
   "logged_in_at": "2026-10-06T19:03:21.409656+00:00",
-  "last_verified_at": "2026-10-06T19:03:21.409656+00:00",
+  "last_verified_at": "2026-10-07T12:54:13.590344+00:00",
   "last_used_at": null,
-  "error_message": null,
+  "error_message": "Falha no login: Botão 'Entrar com gov.br' não encontrado",
   "cookies": [
     {
       "nome": "ECAC_NONCE_GOVBR",

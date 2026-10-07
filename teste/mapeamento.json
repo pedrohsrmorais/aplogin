@@ -1,0 +1,599 @@
+{
+  "pagina": {
+    "url": "https://sso.acesso.gov.br/login?client_id=cav.receita.fazenda.gov.br&authorization_id=1a116e77c79",
+    "title": "gov.br - Acesse sua conta"
+  },
+  "targets_cdp": [
+    {
+      "type": "background_page",
+      "url": "chrome-extension://nkeimhogjdpnpccoofpliimaahmaaome/background.html",
+      "title": "Google Hangouts",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/F4486B63A6708A10D4B2DD697C8F5EC2"
+    },
+    {
+      "type": "page",
+      "url": "https://sso.acesso.gov.br/login?client_id=cav.receita.fazenda.gov.br&authorization_id=1a116e77c79",
+      "title": "gov.br - Acesse sua conta",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/59E8E57C2F3827179D602194D84D8EFB"
+    },
+    {
+      "type": "iframe",
+      "url": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8e1/static/hcaptcha.html#frame=challenge&",
+      "title": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/7BB840AA50765163F4AC5934CC624EA5"
+    },
+    {
+      "type": "iframe",
+      "url": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8e1/static/hcaptcha.html#frame=checkbox-i",
+      "title": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/6A38AE7F24A27FE9DE95EBADA5AA2021"
+    },
+    {
+      "type": "browser_ui",
+      "url": "chrome://omnibox-popup.top-chrome/",
+      "title": "Omnibox Popup",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/1D11B74EB7F0E4D24626A0FC306CFBC3"
+    },
+    {
+      "type": "browser_ui",
+      "url": "chrome://omnibox-popup.top-chrome/omnibox_popup_aim.html",
+      "title": "Omnibox Popup",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/2A5902DE032206A76968C10A9C9137D3"
+    },
+    {
+      "type": "service_worker",
+      "url": "chrome-extension://fignfifoniblkonapihmkfakmlgkbkcf/service_worker.js",
+      "title": "Service Worker chrome-extension://fignfifoniblkonapihmkfakmlgkbkcf/service_worke",
+      "webSocketDebuggerUrl": "ws://localhost:9222/devtools/page/B08F9008CEEBB97C84E25BCA366021AF"
+    }
+  ],
+  "iframes": [
+    {
+      "index": 0,
+      "id": null,
+      "name": null,
+      "src": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8e1/static/hcaptcha.html#frame=checkbox-invisible",
+      "width": null,
+      "height": null
+    },
+    {
+      "index": 1,
+      "id": null,
+      "name": null,
+      "src": "https://newassets.hcaptcha.com/captcha/v1/05219f0822161da4c4a6f3aed6bf6d6fae1ba8e1/static/hcaptcha.html#frame=challenge&id=08rhvcniujif&host=sso.acesso.gov.br&sentry=true&reportapi=https%3A%2F%2Faccounts.hcaptcha.com&recaptchacompat=off&custom=false&hl=pt&tplinks=on&andint=off&pstissuer=https%3A%2F%2Fpst-issuer.hcaptcha.com&sitekey=93b08d40-d46c-400a-ba07-6f91cda815b9&size=invisible&theme=light&origin=https%3A%2F%2Fsso.acesso.gov.br&clientOptions=%7B%22sentry%22%3Atrue%2C%22reportapi%22%3A%22https%3A%2F%2Faccounts.hcaptcha.com%22%2C%22recaptchacompat%22%3A%22off%22%2C%22custom%22%3Afalse%2C%22hl%22%3A%22pt%22%2C%22tplinks%22%3A%22on%22%2C%22andint%22%3A%22off%22%2C%22pat%22%3A%22on%22%2C%22pstissuer%22%3A%22https%3A%2F%2Fpst-issuer.hcaptcha.com%22%2C%22endpoint%22%3A%22https%3A%2F%2Fapi.hcaptcha.com%22%2C%22theme%22%3A%22light%22%2C%22size%22%3A%22normal%22%2C%22confirm-nav%22%3Afalse%7D",
+      "width": null,
+      "height": null
+    }
+  ],
+  "forms": [
+    {
+      "index": 0,
+      "id": "loginData",
+      "action": "https://sso.acesso.gov.br/login?client_id=cav.receita.fazenda.gov.br&authorization_id=1a116e77c79",
+      "method": "post",
+      "campos": [
+        {
+          "tag": "INPUT",
+          "type": "tel",
+          "name": "accountId",
+          "id": "accountId",
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "enter-account-id",
+          "value": "enter-account-id",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "button",
+          "name": null,
+          "id": null,
+          "value": "",
+          "onclick": "showModal('modal-bancos-credenciados')",
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-banco-do-brasil",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-itau",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-caixa-economica",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-bradesco",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-santander",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-picpay",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-nubank",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-sicoob",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-sicredi",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-banrisul",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-agibank",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-banco-de-brasilia",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-mercantil",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-btgpactual",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-inter",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-c6bank",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-bancobmg",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "button",
+          "name": null,
+          "id": "btn-close-modal-bancos-credenciados",
+          "value": "",
+          "onclick": "closeModal('modal-bancos-credenciados')",
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-certificate",
+          "value": "login-certificate",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "button",
+          "name": null,
+          "id": null,
+          "value": "",
+          "onclick": "showModal('modal-certificado-nuvem')",
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-neoid",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-safeid",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-birdid",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-remoteid",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-vidaas",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-dscloud",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-syngular",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "submit",
+          "name": "operation",
+          "id": "login-external-authentication-goldid",
+          "value": "login-external-authentication",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "BUTTON",
+          "type": "button",
+          "name": null,
+          "id": "btn-close-modal-certificado-nuvem",
+          "value": "",
+          "onclick": "closeModal('modal-certificado-nuvem')",
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": "_csrf",
+          "id": null,
+          "value": "5f6a1374-e694-48be-8147-004f9a8f5e5d",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": null,
+          "id": "operation-field",
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": null,
+          "id": "provider-id-field",
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": null,
+          "id": "flow-token-field",
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "TEXTAREA",
+          "type": "textarea",
+          "name": "h-captcha-response",
+          "id": "h-captcha-response-08rhvcniujif",
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "id": "formLoginQrCode",
+      "action": "https://sso.acesso.gov.br/login?client_id=cav.receita.fazenda.gov.br&authorization_id=1a116e77c79",
+      "method": "post",
+      "campos": [
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": "operation",
+          "id": null,
+          "value": "qrcode-login",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": "token",
+          "id": null,
+          "value": "",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        },
+        {
+          "tag": "INPUT",
+          "type": "hidden",
+          "name": "_csrf",
+          "id": null,
+          "value": "5f6a1374-e694-48be-8147-004f9a8f5e5d",
+          "onclick": null,
+          "src": null,
+          "alt": null
+        }
+      ]
+    }
+  ],
+  "hcaptcha_widgets": [],
+  "botoes_gov": [],
+  "campos_ocultos": [
+    {
+      "name": "_csrf",
+      "id": null,
+      "value": "5f6a1374-e694-48be-8147-004f9a8f5e5d"
+    },
+    {
+      "name": null,
+      "id": "operation-field",
+      "value": ""
+    },
+    {
+      "name": null,
+      "id": "provider-id-field",
+      "value": ""
+    },
+    {
+      "name": null,
+      "id": "flow-token-field",
+      "value": ""
+    },
+    {
+      "name": "operation",
+      "id": null,
+      "value": "qrcode-login"
+    },
+    {
+      "name": "token",
+      "id": null,
+      "value": ""
+    },
+    {
+      "name": "_csrf",
+      "id": null,
+      "value": "5f6a1374-e694-48be-8147-004f9a8f5e5d"
+    }
+  ],
+  "todos_inputs": [
+    {
+      "tag": "INPUT",
+      "type": "tel",
+      "name": "accountId",
+      "id": "accountId",
+      "placeholder": "Digite seu CPF",
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": "_csrf",
+      "id": null,
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": null,
+      "id": "operation-field",
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": null,
+      "id": "provider-id-field",
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": null,
+      "id": "flow-token-field",
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "TEXTAREA",
+      "type": "textarea",
+      "name": "h-captcha-response",
+      "id": "h-captcha-response-08rhvcniujif",
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": "operation",
+      "id": null,
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": "token",
+      "id": null,
+      "placeholder": null,
+      "onclick": null
+    },
+    {
+      "tag": "INPUT",
+      "type": "hidden",
+      "name": "_csrf",
+      "id": null,
+      "placeholder": null,
+      "onclick": null
+    }
+  ]
+}

@@ -45,7 +45,7 @@ def buscar_cookies_api(api_base: str, session_id: int, api_secret: str) -> list[
     url = f"{api_base}/api/sessions/{session_id}"
     print(f"[API] GET {url}")
 
-    resp = requests.get(url, timeout=10, headers={"x-api-secret": api_secret})
+    resp = requests.get(url, timeout=30, headers={"x-api-secret": api_secret})
 
     if resp.status_code == 202:
         data = resp.json()

@@ -1,44 +1,59 @@
 /**
- * server.js
- * =========
- * Entry point da API eCAC Session Manager.
+ * pm2.config.js
+ * =============
+ * Configuração PM2 do eCAC Session Manager.
+ *
+ * Uso:
+ *   pm2 start pm2.config.js        ← sobe / reinicia
+ *   pm2 stop    ecac-session-api   ← para
+ *   pm2 delete  ecac-session-api   ← remove do PM2
+ *   pm2 logs    ecac-session-api   ← acompanha logs em tempo real
+ *   pm2 monit                      ← painel de monitoramento
  */
 
-const express   = require("express");
-const apiRoutes = require("./routes/api.routes");   // routes/ na raiz
+module.exports = {
+  apps: [
+    {
+      // ── Identidade ──────────────────────────────────────────────────
+      name: "ecac-session-api",
+      script: "server.js",
 
-const app  = express();
-const PORT = process.env.PORT || 3067;
+      // ── Instâncias ──────────────────────────────────────────────────
+      // "1" mantém processo único — necessário porque o controller
+      // guarda estado em memória (_renewingInProgress) e os scripts
+      // Python usam a porta CDP 9222 (conflito se houver paralelo).
+      instances: 1,
+      exec_mode: "fork",
 
-app.use(express.json());
-app.use("/api", apiRoutes);
+      // ── Reinício automático ──────────────────────────────────────────
+      autorestart: true,
+      watch: false,         // não reiniciar ao salvar arquivos
+      max_restarts: 10,
+      min_uptime: "10s",    // evita loop de crash imediato
+      restart_delay: 3000,  // aguarda 3s entre tentativas
 
-app.get("/api/health", (_req, res) => {
-  res.json({
-    ok:        true,
-    status:    "online",
-    message:   "eCAC Session Manager online",
-    timestamp: new Date().toISOString(),
-  });
-});
+      // ── Limites de memória ───────────────────────────────────────────
+      max_memory_restart: "300M",
 
-app.get("/", (_req, res) => {
-  res.json({ ok: true, message: "eCAC Session Manager online" });
-});
+      // ── Variáveis de ambiente ────────────────────────────────────────
+      env: {
+        NODE_ENV: "production",
+        PORT: 3067,
+      },
+      env_development: {
+        NODE_ENV: "development",
+        PORT: 3067,
+      },
 
-app.use((_req, res) => {
-  res.status(404).json({ ok: false, error: "Rota não encontrada" });
-});
+      // ── Logs ──────────────────────────────────────────────────────────
+      // PM2 já gerencia rotação; os logs do Python ficam em python/logs/
+      out_file: "./logs/api-out.log",
+      error_file: "./logs/api-error.log",
+      merge_logs: true,
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
 
-app.use((err, _req, res, _next) => {
-  console.error("[SERVER] Erro não tratado:", err);
-  res.status(500).json({ ok: false, error: "Erro interno do servidor" });
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`[SERVER] Rodando em 0.0.0.0:${PORT}`);
-  console.log(`[SERVER] Local:  http://localhost:${PORT}`);
-  console.log(`[SERVER] Rede:   http://<seu-ip>:${PORT}`);
-});
-
-module.exports = app;
+      // ── Sinais ────────────────────────────────────────────────────────
+      kill_timeout: 5000,   // aguarda 5s para o processo terminar antes do SIGKILL
+    },
+  ],
+};

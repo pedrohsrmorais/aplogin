@@ -922,6 +922,206 @@ def _resolver_e_injetar_captcha() -> bool:
 
 
 # =============================================================================
+# Resolução de captcha — SSO gov.br PASSO 5 (funções dedicadas, não compartilhadas)
+# =============================================================================
+
+def _extrair_sitekey_via_cdp_sso() -> tuple[str, str, str, str] | None:
+    """Igual a _extrair_sitekey_via_cdp, mas com retry de 10x para aguentar a
+    queda breve do CDP durante a navegação eCAC → SSO.
+    Usada EXCLUSIVAMENTE no PASSO 5. Não altera a função original."""
+    import urllib.request as _ur, json as _json
+
+    tabs = None
+    for _try in range(10):
+        try:
+            with _ur.urlopen(f"{CDP_URL}/json", timeout=3) as r:
+                tabs = _json.loads(r.read())
+            break
+        except Exception as e:
+            logger.warning(f"[CAPTCHA-SSO] CDP /json tentativa {_try+1}/10 falhou: {e}")
+            time.sleep(1)
+    if tabs is None:
+        logger.warning("[CAPTCHA-SSO] CDP /json não respondeu após 10 tentativas")
+        return None
+
+    ws_url   = None
+    page_url = None
+    for tab in tabs:
+        if tab.get("type") == "page" and tab.get("url", "").startswith("http"):
+            ws_url   = tab.get("webSocketDebuggerUrl")
+            page_url = tab.get("url")
+            break
+
+    if not ws_url:
+        logger.warning("[CAPTCHA-SSO] Nenhuma aba encontrada via CDP")
+        return None
+
+    try:
+        import websocket
+    except ImportError:
+        logger.error("[CAPTCHA-SSO] websocket-client não instalado: pip install websocket-client")
+        return None
+
+    js_sitekey = """
+    (function buscar(doc, prof) {
+        if (prof > 5) return '';
+        try {
+            var el = doc.querySelector('[data-sitekey]');
+            if (el) { var sk = el.getAttribute('data-sitekey'); if (sk) return sk; }
+        } catch(e) {}
+        var iframes = Array.from(doc.querySelectorAll('iframe') || []);
+        for (var f of iframes) {
+            var src = f.src || '';
+            if (src.includes('hcaptcha')) {
+                var m = src.match(/sitekey=([^&]+)/);
+                if (m) return m[1];
+            }
+        }
+        for (var f of iframes) {
+            try { var r = buscar(f.contentDocument, prof+1); if (r) return r; } catch(e) {}
+        }
+        return '';
+    })(document, 0)
+    """
+
+    try:
+        ws = websocket.create_connection(ws_url, timeout=5)
+        ws.send(json.dumps({
+            "id": 1,
+            "method": "Runtime.evaluate",
+            "params": {"expression": js_sitekey, "returnByValue": True},
+        }))
+        result   = json.loads(ws.recv())
+        ws.close()
+        sitekey  = result.get("result", {}).get("result", {}).get("value", "")
+    except Exception as e:
+        logger.warning(f"[CAPTCHA-SSO] Falha ao extrair sitekey via CDP: {e}")
+        return None
+
+    if not sitekey:
+        logger.warning("[CAPTCHA-SSO] sitekey não encontrada no DOM")
+        return None
+
+    try:
+        ws = websocket.create_connection(ws_url, timeout=5)
+        ws.send(json.dumps({
+            "id": 2,
+            "method": "Runtime.evaluate",
+            "params": {"expression": "navigator.userAgent", "returnByValue": True},
+        }))
+        ua_result  = json.loads(ws.recv())
+        ws.close()
+        user_agent = ua_result.get("result", {}).get("result", {}).get("value", "")
+    except Exception as e:
+        logger.warning(f"[CAPTCHA-SSO] Falha ao extrair userAgent: {e}")
+        user_agent = ""
+
+    logger.info(f"[CAPTCHA-SSO] sitekey={sitekey} | url={page_url}")
+    return sitekey, page_url, user_agent, ws_url
+
+
+def _resolver_e_injetar_captcha_sso() -> bool:
+    """Resolve hCaptcha invisible e injeta o token na página SSO acesso.gov.br
+    APÓS clicar em 'Seu certificado digital' (PASSO 5).
+
+    Usa window.location.origin para montar a URL do POST (não 'certificado.<host>').
+    Não inclui accountId nos campos (não exigido pelo SSO neste fluxo).
+    Usada EXCLUSIVAMENTE no PASSO 5. Não altera nenhuma função existente.
+    """
+    dados = _extrair_sitekey_via_cdp_sso()
+    if not dados:
+        return False
+    sitekey, page_url, user_agent, ws_url = dados
+
+    token = _polling_captcha_api(sitekey, page_url, user_agent, "CAPTCHA-SSO")
+    if not token:
+        return False
+
+    logger.info(f"[CAPTCHA-SSO] Token obtido (primeiros 40 chars): {token[:40]}...")
+
+    js_inject = f"""
+    (function() {{
+        var t = {json.dumps(token)};
+        var log = [];
+
+        // Estratégia 1: SSO gov.br — POST cru com window.location.origin
+        try {{
+            var host = window.location.hostname || '';
+            if (host.endsWith('acesso.gov.br')) {{
+                var csrfEl    = document.querySelector('[name="_csrf"]');
+                var captchaEl = document.querySelector('[name="h-captcha-response"]');
+                if (csrfEl && captchaEl) {{
+                    var params   = new URLSearchParams(window.location.search);
+                    var clientId = params.get('client_id') || '';
+                    var authId   = params.get('authorization_id') || '';
+                    if (clientId && authId) {{
+                        var url = window.location.origin + '/login?client_id='
+                            + encodeURIComponent(clientId)
+                            + '&authorization_id=' + encodeURIComponent(authId);
+
+                        var form = document.createElement('form');
+                        form.method = 'POST';
+                        form.action = url;
+                        form.style.display = 'none';
+
+                        var campos = {{
+                            _csrf: csrfEl.value || '',
+                            operation: 'login-certificate',
+                            'h-captcha-response': t,
+                        }};
+                        Object.keys(campos).forEach(function(nome) {{
+                            var inp = document.createElement('input');
+                            inp.type  = 'hidden';
+                            inp.name  = nome;
+                            inp.value = campos[nome];
+                            form.appendChild(inp);
+                        }});
+
+                        document.body.appendChild(form);
+                        log.push('SSO: POST cru → ' + url + ' (operation=login-certificate)');
+                        form.submit();
+                        return JSON.stringify({{ ok: true, log: log }});
+                    }} else {{
+                        log.push('SSO: client_id/authorization_id ausentes na URL — fallback');
+                    }}
+                }} else {{
+                    log.push('SSO: campos _csrf/h-captcha-response não encontrados — fallback');
+                }}
+            }}
+        }} catch (e) {{
+            log.push('SSO: exceção na estratégia de POST cru: ' + e.message);
+        }}
+
+        // Estratégia 2: fallback — clica no botão #login-certificate ou submete form
+        var campo = document.querySelector('textarea[name="h-captcha-response"]')
+                 || document.querySelector('[name="h-captcha-response"]');
+
+        if (!campo) {{
+            return JSON.stringify({{ ok: false, motivo: 'campo h-captcha-response não encontrado', log: log }});
+        }}
+        campo.value = t;
+        log.push('fallback: token setado em name=' + campo.name);
+
+        var form2     = campo.closest('form');
+        var btnSubmit = document.querySelector('#login-certificate')
+                     || (form2 && form2.querySelector('button[type="submit"], input[type="submit"]'));
+        if (btnSubmit) {{
+            log.push('fallback: clicando no botão ' + (btnSubmit.id || btnSubmit.type));
+            btnSubmit.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true }}));
+        }} else if (form2) {{
+            log.push('fallback: form.submit() puro');
+            form2.submit();
+        }} else {{
+            return JSON.stringify({{ ok: false, motivo: 'nenhum form/botão encontrado', log: log }});
+        }}
+
+        return JSON.stringify({{ ok: true, log: log }});
+    }})()
+    """
+    return _injetar_token_via_cdp(js_inject, ws_url, "CAPTCHA-SSO")
+
+
+# =============================================================================
 # Exceções de domínio
 # =============================================================================
 
@@ -1083,25 +1283,41 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
         time.sleep(12)
 
         # ── PASSO 5: captcha pós-certificado (SSO) ────────────────────────────
-        logger.info("[LOGIN] [PASSO 5] Verificando captcha pós-certificado (SSO)...")
-        if _captcha_visivel(timeout_s=8):
-            logger.info("[LOGIN] Captcha SSO detectado — resolvendo com _resolver_e_injetar_captcha...")
-            if not _resolver_e_injetar_captcha():
-                logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
-                salvar_screenshot("captcha_sso_falhou", tentativa)
-                _fechar_chrome_e_aguardar()
-                continue
-            time.sleep(8)
+        # O captcha do SSO é invisible (size=invisible) — nunca aparece visualmente.
+        # Por isso sempre chamamos a resolução, sem depender de _captcha_visivel().
+        logger.info("[LOGIN] [PASSO 5] Resolvendo captcha SSO invisible...")
+        time.sleep(5)  # aguarda CDP estabilizar após navegação eCAC→SSO
+        if not _resolver_e_injetar_captcha_sso():
+            logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
+            salvar_screenshot("captcha_sso_falhou", tentativa)
+            _fechar_chrome_e_aguardar()
+            continue
+        time.sleep(12)
 
         # ── PASSO 6: diálogo nativo de seleção de certificado ────────────────
         logger.info("[LOGIN] [PASSO 6] Selecionando o certificado")
         selecionar_certificado(certificado_id)
-        time.sleep(8)
 
-        # ── Verificação: deve estar no portal eCAC agora ──────────────────────
-        url = _ler_url_atual()
-        if url is None or not _esta_no_portal_ecac(url):
-            logger.warning(f"[LOGIN] Esperava portal eCAC, mas URL é '{url}' — reiniciando.")
+        # ── Verificação: espera ativa até 30s pelo portal eCAC ───────────────
+        # O SSO precisa validar o certificado e criar a sessão antes de
+        # redirecionar — um sleep fixo curto pode cortar o processo.
+        _portal_confirmado = False
+        for _seg in range(30):
+            time.sleep(1)
+            url = _ler_url_atual()
+            if url is not None:
+                logger.info(f"[LOGIN] [PASSO 6] URL após {_seg+1}s: {url}")
+                if _esta_no_portal_ecac(url):
+                    _portal_confirmado = True
+                    break
+                # SSO pode estar em transição — aguarda enquanto ainda estiver
+                # dentro do domínio sso.acesso.gov.br (exceto voltando ao login puro)
+                if "sso.acesso.gov.br" not in url:
+                    # Saiu do SSO mas não confirmou eCAC — pode ser redirect intermediário
+                    pass
+        if not _portal_confirmado:
+            url = _ler_url_atual()
+            logger.warning(f"[LOGIN] Esperava portal eCAC após 30s, mas URL é '{url}' — reiniciando.")
             salvar_screenshot("aguardava_portal", tentativa)
             _fechar_chrome_e_aguardar()
             continue

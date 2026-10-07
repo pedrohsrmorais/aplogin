@@ -123,15 +123,15 @@ pyautogui.PAUSE    = 0.3
 # do JSON já é uma posição direta — não um ID do mapa. O selecionar_certificado
 # abaixo trata os dois casos automaticamente.
 MAPA_CERTIFICADOS = {
-    10: 1,
-    8:  2,
-    19: 3,
-    11: 4,
-    17: 5,
-    13: 6,
-    18: 7,
-    9:  8,
-    7:  9,
+    1: 1,  # Studio Audit
+    2: 2,  # Studio Agro
+    3: 3,  # Studio Varejo
+    4: 4,  # Braga Monteiro
+    5: 5,  # SpaceW
+    6: 6,  # Studio Bank
+    7: 7,  # Alianca
+    8: 8,  # Audit Tecnologia
+    9: 9,  # Studio Store
 }
 
 # ── Logger global ─────────────────────────────────────────────────────────────

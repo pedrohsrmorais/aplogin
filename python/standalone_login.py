@@ -560,17 +560,11 @@ def _extrair_sitekey_via_cdp() -> tuple[str, str, str, str] | None:
     """Retorna (sitekey, page_url, user_agent, ws_url) via CDP."""
     import urllib.request, json
 
-    tabs = None
-    for _cdp_try in range(10):
-        try:
-            with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
-                tabs = json.loads(r.read())
-            break
-        except Exception as e:
-            logger.warning(f"[CAPTCHA] CDP /json tentativa {_cdp_try+1}/10 falhou: {e}")
-            time.sleep(1)
-    if tabs is None:
-        logger.warning("[CAPTCHA] CDP /json não respondeu após 10 tentativas")
+    try:
+        with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
+            tabs = json.loads(r.read())
+    except Exception as e:
+        logger.warning(f"[CAPTCHA] CDP /json falhou: {e}")
         return None
 
     ws_url   = None
@@ -850,7 +844,8 @@ def _resolver_e_injetar_captcha() -> bool:
                     var clientId = params.get('client_id') || '';
                     var authId   = params.get('authorization_id') || '';
                     if (clientId && authId) {{
-                        var url = window.location.origin + '/login?client_id='
+                        var hostSemSub = host.replace(/^certificado\\./, '');
+                        var url = 'https://certificado.' + hostSemSub + '/login?client_id='
                             + encodeURIComponent(clientId)
                             + '&authorization_id=' + encodeURIComponent(authId);
 
@@ -860,6 +855,7 @@ def _resolver_e_injetar_captcha() -> bool:
                         form.style.display = 'none';
 
                         var campos = {{
+                            accountId: '',
                             _csrf: csrfEl.value || '',
                             operation: 'login-certificate',
                             'h-captcha-response': t,
@@ -1060,14 +1056,20 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
 
         time.sleep(12)
 
+        # ── PASSO 3: captcha inicial no eCAC ─────────────────────────────────
+        logger.info("[LOGIN] [PASSO 3] Verificando captcha inicial (eCAC)...")
+        if _captcha_visivel(timeout_s=8):
+            logger.info("[LOGIN] Captcha eCAC detectado — resolvendo com _resolver_e_injetar_captcha_ecac...")
+            if not _resolver_e_injetar_captcha_ecac():
+                logger.warning("[LOGIN] Captcha eCAC não resolvido — reiniciando.")
+                salvar_screenshot("captcha_ecac_falhou", tentativa)
+                _fechar_chrome_e_aguardar()
+                continue
+            time.sleep(12)
+
         # ── Verificação: deve estar no SSO agora ──────────────────────────────
-        # CDP pode cair brevemente durante a navegação eCAC→SSO; aguarda até 20s
-        url = None
-        for _t in range(20):
-            time.sleep(1)
-            url = _ler_url_atual()
-            if url and _esta_no_sso(url):
-                break
+        time.sleep(8)
+        url = _ler_url_atual()
         if url is None or not _esta_no_sso(url):
             logger.warning(f"[LOGIN] Esperava SSO, mas URL é '{url}' — reiniciando.")
             salvar_screenshot("aguardava_sso", tentativa)
@@ -1080,16 +1082,16 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
         clicar_imagem("seu_certificado.png", "Botão 'Certificado digital' não encontrado")
         time.sleep(12)
 
-        # ── PASSO 5: captcha SSO (invisible hCaptcha — sempre via CDP) ────────
-        logger.info("[LOGIN] [PASSO 5] Resolvendo captcha SSO (invisible)...")
-        # CDP pode cair brevemente; aguarda porta estabilizar antes de extrair sitekey
-        time.sleep(5)
-        if not _resolver_e_injetar_captcha():
-            logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
-            salvar_screenshot("captcha_sso_falhou", tentativa)
-            _fechar_chrome_e_aguardar()
-            continue
-        time.sleep(12)
+        # ── PASSO 5: captcha pós-certificado (SSO) ────────────────────────────
+        logger.info("[LOGIN] [PASSO 5] Verificando captcha pós-certificado (SSO)...")
+        if _captcha_visivel(timeout_s=8):
+            logger.info("[LOGIN] Captcha SSO detectado — resolvendo com _resolver_e_injetar_captcha...")
+            if not _resolver_e_injetar_captcha():
+                logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
+                salvar_screenshot("captcha_sso_falhou", tentativa)
+                _fechar_chrome_e_aguardar()
+                continue
+            time.sleep(8)
 
         # ── PASSO 6: diálogo nativo de seleção de certificado ────────────────
         logger.info("[LOGIN] [PASSO 6] Selecionando o certificado")

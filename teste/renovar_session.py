@@ -15,7 +15,7 @@ API_URL    = "http://192.168.4.175:3067"
 API_SECRET = "naruto_ep_48_e_49"
 HEADERS    = {"x-api-secret": API_SECRET}
 
-SESSION_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+SESSION_ID = 4
 
 # ── 1. Dispara a renovação ────────────────────────────────────────────────────
 print(f"[POST] /api/sessions/{SESSION_ID}/renovar")

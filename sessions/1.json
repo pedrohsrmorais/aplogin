@@ -4,9 +4,9 @@
   "posicao_windows": 1,
   "status": "inactive",
   "logged_in_at": "2026-10-06T19:03:21.409656+00:00",
-  "last_verified_at": "2026-10-07T12:54:13.590344+00:00",
+  "last_verified_at": "2026-10-08T13:10:11.486547+00:00",
   "last_used_at": null,
-  "error_message": "Falha no login: Botão 'Entrar com gov.br' não encontrado",
+  "error_message": "Falha no login: [LOGIN] Fluxo falhou após 10 tentativa(s) sem concluir o login.",
   "cookies": [
     {
       "nome": "ECAC_NONCE_GOVBR",

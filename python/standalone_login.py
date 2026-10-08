@@ -23,6 +23,7 @@ Uso como módulo (session_renewer):
 
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -97,6 +98,13 @@ CAPTCHA_API_URL = os.getenv(
 CAPTCHA_API_KEY        = os.getenv("CAPTCHA_API_KEY", "apt_b44e49e9ed16f5e9bf2cc57f92fd2157")
 CAPTCHA_POLL_INTERVAL_S = 5
 CAPTCHA_TIMEOUT_S       = 120
+
+# ── Tempos de espera do fluxo de login ────────────────────────────────────────
+
+CDP_WS_TIMEOUT_S       = 30    # timeout de cada chamada Runtime.evaluate via CDP
+CDP_SITEKEY_TENTATIVAS = 6     # retries da extração de sitekey no SSO (PASSO 5)
+ESPERA_SSO_S           = 60    # tempo máx. aguardando a página do SSO carregar
+ESPERA_PORTAL_S        = 120   # tempo máx. aguardando o portal eCAC após o certificado
 
 HCAPTCHA_REF_DIR = os.getenv(
     "HCAPTCHA_REF_DIR", os.path.join(BASE_DIR, "images", "hcaptcha_refs")
@@ -306,83 +314,126 @@ def _esta_no_sso(url: str) -> bool:
 
 def _esta_no_portal_ecac(url: str) -> bool:
     url_lower = url.lower()
-    return _URL_ECAC_PORTAL in url_lower and "login" not in url_lower
+    # Só o host do eCAC conta (a URL do SSO carrega cav.receita... na query string)
+    return (url_lower.split("://", 1)[-1].startswith(_URL_ECAC_PORTAL)
+            and "login" not in url_lower)
 
 
 # =============================================================================
-# Mouse errático com curva Bézier cúbica (anti-bot)
+# Mouse com movimento humano (anti-bot)
 # =============================================================================
+#
+# Modelo:
+#   - Trajeto em arco suave (Bézier cúbica, controles do mesmo lado da reta)
+#   - Duração pela Lei de Fitts (longe = mais tempo, mas sem exagero)
+#   - Perfil de velocidade "minimum-jerk": acelera, cruza rápido, desacelera
+#   - Overshoot leve em distâncias longas, seguido de correção curta
+#   - Tremor de ±1px no meio do trajeto, nunca no ponto final
+#   - Clique único com tempo de pressão real (mouseDown → mouseUp)
+#
+# IMPORTANTE: todos os moveTo usam _pause=False. Sem isso o pyautogui.PAUSE
+# (0.3s) é aplicado a CADA ponto da curva, e um movimento de 147 pontos
+# levava ~45s em "degraus" — exatamente o padrão que denuncia um robô.
 
-def _bezier_cubica(p0, p1, p2, p3, n_pontos=60):
-    """Gera n_pontos ao longo de uma curva Bézier cúbica entre p0 e p3."""
-    pontos = []
-    for i in range(n_pontos + 1):
-        t  = i / n_pontos
-        mt = 1 - t
-        x  = mt**3 * p0[0] + 3*mt**2*t * p1[0] + 3*mt*t**2 * p2[0] + t**3 * p3[0]
-        y  = mt**3 * p0[1] + 3*mt**2*t * p1[1] + 3*mt*t**2 * p2[1] + t**3 * p3[1]
-        pontos.append((int(x), int(y)))
-    return pontos
+def _ponto_bezier(p0, p1, p2, p3, t):
+    mt = 1 - t
+    x = mt**3 * p0[0] + 3*mt**2*t * p1[0] + 3*mt*t**2 * p2[0] + t**3 * p3[0]
+    y = mt**3 * p0[1] + 3*mt**2*t * p1[1] + 3*mt*t**2 * p2[1] + t**3 * p3[1]
+    return x, y
 
 
-def _mover_mouse_erratico(x: int, y: int):
-    """Move o mouse até (x, y) com trajeto Bézier cúbico (1–3 s)."""
-    x0, y0 = pyautogui.position()
-    dx   = x - x0
-    dy   = y - y0
-    dist = (dx**2 + dy**2) ** 0.5
+def _minimum_jerk(tau: float) -> float:
+    """Progresso [0..1] no tempo normalizado tau — perfil de velocidade em sino."""
+    return 10 * tau**3 - 15 * tau**4 + 6 * tau**5
 
-    perp_x = -dy / max(dist, 1)
-    perp_y =  dx / max(dist, 1)
 
-    desvio1 = random.uniform(0.15, 0.45) * dist
-    desvio2 = random.uniform(0.15, 0.45) * dist
-    lado1   = random.choice([-1, 1])
-    lado2   = random.choice([-1, 1])
+def _trajeto_humano(x0, y0, x, y, duracao: float, tremor: bool = True):
+    """Executa um trecho de movimento de (x0, y0) até (x, y) em `duracao` segundos."""
+    dx, dy = x - x0, y - y0
+    dist   = math.hypot(dx, dy)
+    if dist < 1:
+        return
 
+    # Arco: os dois pontos de controle ficam do MESMO lado (curva em C, não em S)
+    perp_x, perp_y = -dy / dist, dx / dist
+    lado   = random.choice([-1, 1])
+    curva  = min(dist * random.uniform(0.05, 0.18), 120)
     p1 = (
-        x0 + dx * random.uniform(0.2, 0.4) + perp_x * desvio1 * lado1,
-        y0 + dy * random.uniform(0.2, 0.4) + perp_y * desvio1 * lado1,
+        x0 + dx * random.uniform(0.25, 0.40) + perp_x * curva * lado * random.uniform(0.7, 1.0),
+        y0 + dy * random.uniform(0.25, 0.40) + perp_y * curva * lado * random.uniform(0.7, 1.0),
     )
     p2 = (
-        x0 + dx * random.uniform(0.6, 0.8) + perp_x * desvio2 * lado2,
-        y0 + dy * random.uniform(0.6, 0.8) + perp_y * desvio2 * lado2,
+        x0 + dx * random.uniform(0.65, 0.85) + perp_x * curva * lado * random.uniform(0.3, 0.7),
+        y0 + dy * random.uniform(0.65, 0.85) + perp_y * curva * lado * random.uniform(0.3, 0.7),
     )
 
-    n_pontos      = max(30, int(dist / 8))
-    caminho       = _bezier_cubica((x0, y0), p1, p2, (x, y), n_pontos)
-    duracao_total = random.uniform(1.0, 3.0)
-    n_seg         = len(caminho) - 1
-    pesos         = [random.uniform(0.5, 1.5) for _ in range(n_seg)]
-    soma          = sum(pesos)
-    tempos        = [duracao_total * p / soma for p in pesos]
-    idx_pausa     = random.randint(n_seg // 3, 2 * n_seg // 3) if n_seg > 6 else -1
+    # ~100 atualizações/s, como um mouse real reportando posição
+    n_passos = max(8, int(duracao * 100))
+    inicio   = time.perf_counter()
+    ultimo   = None
+    for i in range(1, n_passos + 1):
+        tau    = i / n_passos
+        px, py = _ponto_bezier((x0, y0), p1, p2, (x, y), _minimum_jerk(tau))
+        if tremor and 0.1 < tau < 0.85:
+            px += random.uniform(-1, 1)
+            py += random.uniform(-1, 1)
+        alvo = (round(px), round(py))
+        if alvo != ultimo:
+            pyautogui.moveTo(*alvo, _pause=False)
+            ultimo = alvo
+        # Sincroniza com o relógio para que a duração real bata com a planejada
+        espera = inicio + duracao * tau - time.perf_counter()
+        if espera > 0:
+            time.sleep(espera)
 
-    for i in range(n_seg):
-        px, py = caminho[i + 1]
-        pyautogui.moveTo(px, py, duration=tempos[i])
-        if i == idx_pausa:
-            time.sleep(random.uniform(0.06, 0.18))
+    if ultimo != (x, y):
+        pyautogui.moveTo(x, y, _pause=False)
+
+
+def _mover_mouse_humano(x: int, y: int):
+    """Move o mouse até (x, y) imitando um movimento humano."""
+    x0, y0 = pyautogui.position()
+    dist   = math.hypot(x - x0, y - y0)
+    if dist < 2:
+        return
+
+    # Lei de Fitts (alvo ~ 20px): 110px ≈ 0.6s | 1200px ≈ 1.0s
+    duracao = (0.25 + 0.11 * math.log2(dist / 10 + 1)) * random.uniform(0.85, 1.25)
+
+    inicio = time.perf_counter()
+    if dist > 250 and random.random() < 0.7:
+        # Passa um pouco do alvo e corrige — comum em movimentos rápidos e longos
+        excesso = min(dist * random.uniform(0.03, 0.07), 25)
+        ux, uy  = (x - x0) / dist, (y - y0) / dist
+        ox = round(x + ux * excesso + random.uniform(-4, 4))
+        oy = round(y + uy * excesso + random.uniform(-4, 4))
+        _trajeto_humano(x0, y0, ox, oy, duracao)
+        time.sleep(random.uniform(0.04, 0.12))
+        _trajeto_humano(ox, oy, x, y, random.uniform(0.12, 0.25), tremor=False)
+        overshoot = True
+    else:
+        _trajeto_humano(x0, y0, x, y, duracao)
+        overshoot = False
 
     logger.info(
-        f"[MOUSE] Bézier → ({x}, {y}) em {duracao_total:.2f}s "
-        f"| dist={dist:.0f}px | pontos={n_pontos}"
+        f"[MOUSE] → ({x}, {y}) em {time.perf_counter() - inicio:.2f}s "
+        f"| dist={dist:.0f}px | overshoot={overshoot}"
     )
 
 
 def _clicar_erratico(x: int, y: int):
-    """Move até (x, y) com Bézier e executa duplo clique humano."""
-    _mover_mouse_erratico(x, y)
-    pyautogui.moveRel(
-        random.randint(-2, 2),
-        random.randint(-2, 2),
-        duration=random.uniform(0.04, 0.10),
-    )
-    pyautogui.click()
-    intervalo = random.uniform(0.16, 0.30)
-    time.sleep(intervalo)
-    pyautogui.click()
-    logger.info(f"[MOUSE] Duplo clique errático em ({x}, {y}) | intervalo={intervalo:.3f}s")
+    """Move até (x, y) e executa um clique único com tempo de pressão humano."""
+    # Humanos não clicam no pixel central exato do botão
+    alvo_x = x + random.randint(-3, 3)
+    alvo_y = y + random.randint(-2, 2)
+    _mover_mouse_humano(alvo_x, alvo_y)
+
+    time.sleep(random.uniform(0.08, 0.25))  # "mira" antes de clicar
+    pyautogui.mouseDown(_pause=False)
+    pressao = random.uniform(0.06, 0.14)
+    time.sleep(pressao)
+    pyautogui.mouseUp(_pause=False)
+    logger.info(f"[MOUSE] Clique em ({alvo_x}, {alvo_y}) | pressão={pressao:.3f}s")
 
 
 # =============================================================================
@@ -608,7 +659,7 @@ def _extrair_sitekey_via_cdp() -> tuple[str, str, str, str] | None:
     """
 
     try:
-        ws = websocket.create_connection(ws_url, timeout=5)
+        ws = websocket.create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
         ws.send(json.dumps({
             "id": 1,
             "method": "Runtime.evaluate",
@@ -626,7 +677,7 @@ def _extrair_sitekey_via_cdp() -> tuple[str, str, str, str] | None:
         return None
 
     try:
-        ws = websocket.create_connection(ws_url, timeout=5)
+        ws = websocket.create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
         ws.send(json.dumps({
             "id": 2,
             "method": "Runtime.evaluate",
@@ -702,7 +753,7 @@ def _injetar_token_via_cdp(js_inject: str, ws_url: str, prefixo: str) -> bool:
     """Executa js_inject no contexto da aba via CDP WebSocket. Retorna True em sucesso."""
     from websocket import create_connection
     try:
-        ws = create_connection(ws_url, timeout=5)
+        ws = create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
         ws.send(json.dumps({
             "id": 3,
             "method": "Runtime.evaluate",
@@ -984,26 +1035,39 @@ def _extrair_sitekey_via_cdp_sso() -> tuple[str, str, str, str] | None:
     })(document, 0)
     """
 
-    try:
-        ws = websocket.create_connection(ws_url, timeout=5)
-        ws.send(json.dumps({
-            "id": 1,
-            "method": "Runtime.evaluate",
-            "params": {"expression": js_sitekey, "returnByValue": True},
-        }))
-        result   = json.loads(ws.recv())
-        ws.close()
-        sitekey  = result.get("result", {}).get("result", {}).get("value", "")
-    except Exception as e:
-        logger.warning(f"[CAPTCHA-SSO] Falha ao extrair sitekey via CDP: {e}")
-        return None
+    # A página do SSO pode ainda estar carregando (ou o renderer ocupado) —
+    # tenta algumas vezes antes de desistir.
+    sitekey = ""
+    for _try in range(1, CDP_SITEKEY_TENTATIVAS + 1):
+        try:
+            ws = websocket.create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
+            ws.send(json.dumps({
+                "id": 1,
+                "method": "Runtime.evaluate",
+                "params": {"expression": js_sitekey, "returnByValue": True},
+            }))
+            result   = json.loads(ws.recv())
+            ws.close()
+            sitekey  = result.get("result", {}).get("result", {}).get("value", "")
+            if sitekey:
+                break
+            logger.warning(
+                f"[CAPTCHA-SSO] sitekey ainda não está no DOM "
+                f"(tentativa {_try}/{CDP_SITEKEY_TENTATIVAS})"
+            )
+        except Exception as e:
+            logger.warning(
+                f"[CAPTCHA-SSO] Falha ao extrair sitekey via CDP "
+                f"(tentativa {_try}/{CDP_SITEKEY_TENTATIVAS}): {e}"
+            )
+        time.sleep(5)
 
     if not sitekey:
         logger.warning("[CAPTCHA-SSO] sitekey não encontrada no DOM")
         return None
 
     try:
-        ws = websocket.create_connection(ws_url, timeout=5)
+        ws = websocket.create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
         ws.send(json.dumps({
             "id": 2,
             "method": "Runtime.evaluate",
@@ -1043,7 +1107,7 @@ def _resolver_e_injetar_captcha_sso() -> bool:
     """
     try:
         import websocket as _ws
-        ws = _ws.create_connection(ws_url, timeout=10)
+        ws = _ws.create_connection(ws_url, timeout=CDP_WS_TIMEOUT_S)
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
                             "params": {"expression": js_clicar}}))
         res = json.loads(ws.recv())
@@ -1156,7 +1220,7 @@ def _trocar_perfil_cnpj(cnpj: str):
 
     time.sleep(1)
     pyautogui.hotkey("ctrl", "a")
-    pyautogui.write(cnpj)
+    pyautogui.write(cnpj, interval=random.uniform(0.08, 0.18))
     pyautogui.press("tab")
     pyautogui.press("enter")
     time.sleep(8)
@@ -1180,6 +1244,21 @@ def _trocar_perfil_cnpj(cnpj: str):
 # =============================================================================
 # Fluxo principal de login
 # =============================================================================
+
+def _aguardar_url(condicao, timeout_s: float, descricao: str, intervalo_s: float = 3.0) -> str | None:
+    """Consulta a URL atual até `condicao(url)` ser verdadeira ou estourar o tempo.
+    Retorna a URL que satisfez a condição, ou a última lida (pode ser None)."""
+    logger.info(f"[URL] Aguardando {descricao} (até {timeout_s:.0f}s)...")
+    fim = time.time() + timeout_s
+    url = None
+    while True:
+        url = _ler_url_atual()
+        if url and condicao(url):
+            return url
+        if time.time() >= fim:
+            return url
+        time.sleep(intervalo_s)
+
 
 def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> bool:
     """Login gov.br via certificado digital com retry e resolução de captcha.
@@ -1259,8 +1338,19 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
             time.sleep(12)
 
         # ── Verificação: deve estar no SSO agora ──────────────────────────────
-        time.sleep(8)
-        url = _ler_url_atual()
+        url = _aguardar_url(
+            lambda u: _esta_no_sso(u) or _esta_no_portal_ecac(u),
+            ESPERA_SSO_S, "página do SSO gov.br (ou portal, se já logou)",
+        )
+        if url and _esta_no_portal_ecac(url):
+            # O login já se completou sem passar pelo SSO (certificado/sessão
+            # reaproveitados). NÃO reiniciar: isso fecharia um login válido.
+            logger.info(f"[LOGIN] Já estamos no portal eCAC ({url}) — pulando SSO e certificado.")
+            if cnpj:
+                logger.info(f"[LOGIN] [PASSO 7] Trocando perfil para CNPJ={cnpj}")
+                _trocar_perfil_cnpj(cnpj)
+            logger.info("[LOGIN] Login finalizado com sucesso.")
+            return True
         if url is None or not _esta_no_sso(url):
             logger.warning(f"[LOGIN] Esperava SSO, mas URL é '{url}' — reiniciando.")
             salvar_screenshot("aguardava_sso", tentativa)
@@ -1279,20 +1369,25 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
 
         logger.info("[LOGIN] [PASSO 5] Resolvendo captcha SSO invisible...")
         time.sleep(5)  # aguarda CDP estabilizar após navegação eCAC→SSO
-        if not _resolver_e_injetar_captcha_sso():
-            logger.warning("[LOGIN] Captcha SSO não resolvido — reiniciando.")
+        if _resolver_e_injetar_captcha_sso():
+            time.sleep(12)
+        else:
+            # Não fecha o Chrome aqui: o clique em 'Seu certificado digital' pode
+            # já ter aberto o diálogo nativo de certificado, que trava o CDP
+            # (por isso o "Connection timed out"). Tenta selecionar mesmo assim
+            # e só reinicia se o portal não abrir.
+            logger.warning(
+                "[LOGIN] Captcha SSO não resolvido via CDP — tentando selecionar "
+                "o certificado mesmo assim antes de reiniciar."
+            )
             salvar_screenshot("captcha_sso_falhou", tentativa)
-            _fechar_chrome_e_aguardar()
-            continue
-        time.sleep(12)
 
         # ── PASSO 6: diálogo nativo de seleção de certificado ────────────────
         logger.info("[LOGIN] [PASSO 6] Selecionando o certificado")
         selecionar_certificado(certificado_id)
-        time.sleep(12)
 
         # ── Verificação: deve estar no portal eCAC agora ──────────────────────
-        url = _ler_url_atual()
+        url = _aguardar_url(_esta_no_portal_ecac, ESPERA_PORTAL_S, "portal eCAC")
         if url is None or not _esta_no_portal_ecac(url):
             logger.warning(f"[LOGIN] Esperava portal eCAC, mas URL é '{url}' — reiniciando.")
             salvar_screenshot("aguardava_portal", tentativa)
@@ -1321,6 +1416,11 @@ def executar_login(cnpj: str, certificado_id: int, max_tentativas: int = 6) -> b
 
 def main():
     """Lê as variáveis definidas em CONFIGURAÇÃO (topo do arquivo) e executa o login."""
+    if os.getenv("AUTO_LOGIN") != "1":
+        print("standalone_login: desativado nesta versão (login manual pelo painel_sessions.py). "
+              "Rode com AUTO_LOGIN=1 para usar.")
+        sys.exit(0)
+
     global logger
     logger = criar_logger(LOG_ID)
 

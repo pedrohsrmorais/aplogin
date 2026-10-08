@@ -24,9 +24,18 @@ const PYTHON_LOGS    = path.join(PYTHON_DIR, "logs");
 const LOG_OUT        = path.join(LOGS_DIR, "api-out.log");
 const LOG_ERR        = path.join(LOGS_DIR, "api-error.log");
 
+// ── Modo de login ─────────────────────────────────────────────────────────────
+// Versão inicial: login 100% MANUAL pelo painel (python/painel_sessions.py).
+// O login automático (session_renewer.py → standalone_login.py) fica desligado;
+// para religar, suba a API com AUTO_LOGIN=1.
+const AUTO_LOGIN = process.env.AUTO_LOGIN === "1";
+const MSG_LOGIN_MANUAL =
+  "Login automático desativado — faça o login manual pelo painel (python/painel_sessions.py).";
+
 // ── Diagnóstico de caminhos (aparece no console ao subir o servidor) ──────────
 console.log("[Controller] SESSIONS_DIR →", SESSIONS_DIR);
 console.log("[Controller] PYTHON_DIR   →", PYTHON_DIR);
+console.log("[Controller] AUTO_LOGIN   →", AUTO_LOGIN ? "ligado" : "DESLIGADO (login manual)");
 
 // ── Estado em memória para evitar disparos paralelos ─────────────────────────
 // Mapeia cert_id → jobId enquanto o renewer estiver rodando para aquele cert.
@@ -73,6 +82,11 @@ function lerUltimasLinhas(filePath, n) {
  * @returns {string|null} jobId
  */
 function _dispararRenewer(certId) {
+  if (!AUTO_LOGIN) {
+    console.log(`[Controller] AUTO_LOGIN desligado — renewer NÃO disparado para session ${certId}`);
+    return null;
+  }
+
   if (_renewingInProgress.get(certId)) {
     console.log(`[Controller] Renewer já em andamento para session ${certId} — ignorando disparo duplo`);
     return null;
@@ -185,6 +199,17 @@ function obterSession(req, res) {
     });
   }
 
+  if (!AUTO_LOGIN) {
+    return res.status(409).json({
+      ok:            false,
+      id:            data.id,
+      nome:          data.nome,
+      status:        "inactive",
+      message:       `Session ${certId} inativa. ${MSG_LOGIN_MANUAL}`,
+      erro_anterior: data.error_message || null,
+    });
+  }
+
   if (_renewingInProgress.get(certId)) {
     return res.status(202).json({
       ok:      false,
@@ -243,6 +268,15 @@ function obterSessionAtiva(req, res) {
     .map(_lerSession)
     .filter((d) => d && d.status !== "active");
 
+  if (!AUTO_LOGIN) {
+    return res.status(409).json({
+      ok:       false,
+      status:   "inactive",
+      message:  `Nenhuma session ativa disponível. ${MSG_LOGIN_MANUAL}`,
+      inativas: inativas.map((d) => ({ id: d.id, nome: d.nome })),
+    });
+  }
+
   const jobs = [];
   for (const data of inativas) {
     if (!_renewingInProgress.get(data.id)) {
@@ -265,6 +299,16 @@ function forcarRenovacao(req, res) {
 
   if (!fs.existsSync(filePath)) {
     return res.status(404).json({ ok: false, error: `Session '${certId}' não encontrada` });
+  }
+
+  // Sem login automático, "renovar" apagaria uma sessão válida sem ter como
+  // repor — então não mexe em nada e orienta o login manual.
+  if (!AUTO_LOGIN) {
+    return res.status(409).json({
+      ok:      false,
+      status:  "manual",
+      message: `Nada foi alterado na session ${certId}. ${MSG_LOGIN_MANUAL}`,
+    });
   }
 
   if (_renewingInProgress.get(certId)) {

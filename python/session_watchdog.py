@@ -17,6 +17,7 @@ Uso:
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timezone, timedelta
@@ -56,6 +57,12 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger("session_watchdog")
+
+# Versão inicial: login 100% manual (painel_sessions.py). O watchdog só roda
+# com AUTO_LOGIN=1 — sem isso a tarefa agendada sai sem abrir o Chrome.
+if os.getenv("AUTO_LOGIN") != "1":
+    logger.info("[WATCHDOG] AUTO_LOGIN desligado — login manual pelo painel. Nada a fazer.")
+    sys.exit(0)
 
 # Importa o módulo de login (mesmo diretório)
 sys.path.insert(0, str(PYTHON_DIR))

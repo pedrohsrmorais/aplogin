@@ -7,8 +7,9 @@ depois o script captura os cookies e salva na session correspondente.
 Fluxo:
     1. Abre o Chrome na página de login do eCAC (opcional)
     2. Usuário faz o login manualmente com o certificado desejado
-    3. Usuário pressiona ENTER no terminal
-    4. Script aguarda 5s e captura os cookies via CDP/Playwright
+    3. O script detecta sozinho quando a URL chega em cav.receita.fazenda.gov.br/ecac
+       (= login feito, cookies prontos) — ENTER força a captura antes disso
+    4. Captura os cookies via CDP/Playwright
     5. Salva no sessions/<id>.json e marca como active
 
 Uso:
@@ -21,8 +22,10 @@ import json
 import logging
 import sys
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -38,6 +41,11 @@ SESSIONS_DIR.mkdir(exist_ok=True)
 CDP_PORT = 9222
 CDP_URL  = f"http://localhost:{CDP_PORT}"
 URL_LOGIN = "https://cav.receita.fazenda.gov.br/autenticacao/login"
+
+# Login concluído = Chrome chegou em https://cav.receita.fazenda.gov.br/ecac...
+HOST_ECAC    = "cav.receita.fazenda.gov.br"
+PREFIXO_ECAC = "/ecac"
+ESPERA_POS_LOGIN_S = 3   # deixa o portal terminar de gravar os cookies
 
 CHROME_USER_DATA_DIR = str(Path(__file__).parent / "_chrome_profile_ecac")
 
@@ -81,6 +89,37 @@ logger = logging.getLogger("captura_manual")
 
 def agora_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
+
+
+def login_concluido(url: str | None) -> bool:
+    """True quando a URL está no portal do eCAC (caminho /ecac) — login feito."""
+    if not url:
+        return False
+    partes = urlparse(url)
+    return (partes.hostname or "").lower() == HOST_ECAC and \
+        partes.path.lower().startswith(PREFIXO_ECAC)
+
+
+def url_atual_chrome() -> str | None:
+    """URL da primeira aba http(s) do Chrome aberto com a porta de debug."""
+    try:
+        with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
+            abas = json.loads(r.read())
+    except Exception:
+        return None
+    for aba in abas:
+        if aba.get("type") == "page" and aba.get("url", "").startswith("http"):
+            return aba["url"]
+    return None
+
+
+def cookie_header(cookies: list[dict] | None) -> str:
+    """Cookies do eCAC no formato do header HTTP 'Cookie' (nome=valor; ...)."""
+    return "; ".join(
+        f"{c['nome']}={c['valor']}"
+        for c in cookies or []
+        if HOST_ECAC.endswith((c.get("dominio") or "").lstrip("."))
+    )
 
 
 def encontrar_chrome() -> str | None:
@@ -224,20 +263,27 @@ def main():
     else:
         print("\n[1] Modo --sem-chrome: Chrome não foi aberto pelo script.")
 
-    # 2. Aguarda login manual
+    # 2. Aguarda login manual — detecta sozinho a chegada em /ecac
+    import threading
+    enter = threading.Event()
+    threading.Thread(target=lambda: (input(), enter.set()), daemon=True).start()
+
     print()
     print("─" * 55)
     print(f"  Faça o login com o certificado: {nome}")
-    print("  Quando estiver no portal eCAC, volte aqui e pressione ENTER.")
+    print("  A captura é automática quando o Chrome chegar no portal (/ecac).")
+    print("  (ENTER captura na hora, sem esperar a detecção)")
     print("─" * 55)
-    input("\n  >>> Pressione ENTER para capturar os cookies... ")
 
-    # 3. Aguarda 5s
-    print()
-    for i in range(5, 0, -1):
-        print(f"  Capturando em {i}s...", end="\r")
-        time.sleep(1)
-    print()
+    while not enter.is_set():
+        url = url_atual_chrome()
+        if login_concluido(url):
+            logger.info(f"[LOGIN] Portal eCAC detectado: {url}")
+            break
+        time.sleep(2)
+
+    # 3. Deixa o portal terminar de gravar os cookies
+    time.sleep(ESPERA_POS_LOGIN_S)
 
     # 4. Captura cookies
     try:

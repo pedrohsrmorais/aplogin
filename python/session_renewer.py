@@ -19,12 +19,19 @@ Uso:
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+
+# Versão inicial: login 100% manual (painel_sessions.py). O login automático
+# só roda com AUTO_LOGIN=1 — sem isso sai sem abrir o Chrome nem tocar nas sessions.
+if __name__ == "__main__" and os.getenv("AUTO_LOGIN") != "1":
+    print("session_renewer: AUTO_LOGIN desligado — faça o login manual pelo painel_sessions.py.")
+    sys.exit(0)
 
 # Adiciona o diretório python/ ao path para importar ecac_login_chrome
 sys.path.insert(0, str(Path(__file__).parent))

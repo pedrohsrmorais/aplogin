@@ -18,7 +18,7 @@ from pathlib import Path
 # =============================================================================
 
 API_BASE_URL = "http://192.168.4.175:3067"   # IP da VM onde roda a API
-SESSION_ID   = 1                             # ID da sessão a usar
+SESSION_ID   = 3                             # ID da sessão a usar
 URL_DESTINO  = "https://cav.receita.fazenda.gov.br/ecac/#"
 PORTA        = 9222
 API_SECRET   = "naruto_ep_48_e_49"

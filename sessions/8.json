@@ -9,7 +9,7 @@
   "posicao_windows": 8,
   "status": "active",
   "logged_in_at": "2026-10-13T04:40:51.722654+00:00",
-  "last_verified_at": "2026-10-13T17:56:12.007Z",
+  "last_verified_at": "2026-10-13T18:01:12.022Z",
   "last_used_at": null,
   "error_message": null,
   "cookies": [
@@ -204,18 +204,8 @@
       "expira": null
     },
     {
-      "nome": "__cf_bm",
-      "valor": "_PK3d43vB9GLQRh1qp_pl4S1OGe6Q4yk0xWXUOACAig-1791913567.4605234-1.0.1.1-JXScgJIetS4aC5J7h3AAgf7SeC3mbx0jXuhMt9XOdL_deist3tTq.HOtPQmIuKDLay14gkBW5Iwa0KA.Eai.ddK4HLW2GftA0ykjUqAJ_ezSHA6oP_K7uQJDpl3yVwrD",
-      "dominio": ".hcaptcha.com",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "None",
-      "expira": "2026-10-13T18:16:07.485Z"
-    },
-    {
       "nome": "TS014d0691",
-      "valor": "019e1ebfdee14f8abbc89a871944e83dd6b7c869ab178af29e61c3ff5bbe8a0c97a27fa1894d67b8a482f6e1e4cb7ff6fc59f504ea46da73dda26943ef53debe2af80074dbbc4819ba3e8d7eddb35b3a2793b79321",
+      "valor": "019e1ebfde3d920b161578928a94a29e21459565479d70f72a583274014a0609d081e3594e8835bf5251ee9d7fb06f8157245a7ea141f8498bdb410e432fa05bbf2b0831318dffa163d872ee8150a35c589d8db4c6",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -225,13 +215,23 @@
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000a9d2aab8abf8fa73140b735c9119c8b494c420256cffbf9111067c1d2ad072440801c38135113000181f81c349ef69825d1d1b1522963ef2eb84cab4064185dd50099e383e03319643518eb42b79f7285552102d2b275a78",
+      "valor": "082670627aab2000cf68e6685a116a9e267c0378e1d9ee7be911f8734b32625ee27ad6c24b34c5080894fdc7d01130006d8cc217b0e6cf92fee1365c6bd5fbc816efdd0e7978cc66f03bffd485df395e8770f017f46461ccc8ec8a088f7326c1",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
       "samesite": null,
       "expira": null
+    },
+    {
+      "nome": "__cf_bm",
+      "valor": "6eRbOlpzDXmIPdCt1lvGo1ACbp.vG8RepEnxybaK5j0-1791914467.8078928-1.0.1.1-xlAK0bKnX_zhyh8_Ja55bRcVu3JyvfJTWds2Igoew76PsYO6A0XCU1l826dvCc8pTRctpty9NHnrA1bDeOpFv0Fy6Ikc0tAT4mA5WgxP5fDFhnv.nBzSRV9jEth8EqAA",
+      "dominio": ".hcaptcha.com",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "None",
+      "expira": "2026-10-13T18:31:07.829Z"
     }
   ],
   "total_cookies": 22,
@@ -239,5 +239,5 @@
   "titular_cnpj": "44158057000199",
   "titular_nome": "AUDIT TECNOLOGIA LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T17:56:12.007Z"
+  "last_keepalive_at": "2026-10-13T18:01:12.022Z"
 }

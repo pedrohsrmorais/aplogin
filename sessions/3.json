@@ -9,7 +9,7 @@
   "posicao_windows": 3,
   "status": "active",
   "logged_in_at": "2026-10-09T16:36:09.698565+00:00",
-  "last_verified_at": "2026-10-13T17:55:55.862Z",
+  "last_verified_at": "2026-10-13T18:00:55.896Z",
   "last_used_at": "2026-10-13T15:26:51.283Z",
   "error_message": "Login manual não concluído: login não concluído em 15 min",
   "cookies": [
@@ -175,7 +175,7 @@
     },
     {
       "nome": "TS014d0691",
-      "valor": "019e1ebfde56b9b2cff870fdae0b41a91af23244328f3b541a3503a0a5e71b42156985f344c88d207f73edbadff2f18962e184bfb512c9f2969543964e5060ccaabe2e19cd0900b5cf00dcd0da353c43e223e41586",
+      "valor": "019e1ebfde0f4d363076835d3e96d28321990373842cba1c03430b7fd66ceefe4d2441cb55f332cb74ff9b04e1b9de89813bbb09acc55968216efe6722cbca59f762d5fb563b9fcb95127535e9d79288aae9c15490",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -195,7 +195,7 @@
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab20002b4a1a40e9173ff5029105e7b21f187d70db3da2b549d3541d69523e1d636338087ca394b81130000a4d9a06d3678e8443fdbed57b001da51a9d4bd16364ed9277948c2209520fe8bafbb3fbfd16551c8562ab58fe86bac6",
+      "valor": "082670627aab20009d4610b71a1749afdda22e8bbc54a532efe4b59c3c1dcab1ccfef891a390ab0b0873544f0c1130008864037e7d5521c2eea3987cb3eaf47cfbda1e438d4ea39d74cd7f5fdcf2a28b461ee8b7ae1ed812b1a508463fc6226a",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -209,5 +209,5 @@
   "titular_cnpj": "44189727000134",
   "titular_nome": "STUDIO VAREJO LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T17:55:55.862Z"
+  "last_keepalive_at": "2026-10-13T18:00:55.896Z"
 }

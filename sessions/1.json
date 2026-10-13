@@ -9,7 +9,7 @@
   "posicao_windows": 1,
   "status": "active",
   "logged_in_at": "2026-10-09T13:51:21.417204+00:00",
-  "last_verified_at": "2026-10-13T17:55:53.621Z",
+  "last_verified_at": "2026-10-13T18:00:53.648Z",
   "last_used_at": "2026-10-13T14:32:13.015Z",
   "error_message": null,
   "cookies": [
@@ -194,16 +194,6 @@
       "expira": null
     },
     {
-      "nome": "TS014d0691",
-      "valor": "019e1ebfde182f97dfcb6821dc493f76422ce49056f94321bbe45f41979e27ab6c5a2330d7f87fc42c2ddb5cb4aca7c86c2b8e88222e5a4b8742f865261602d30f48ee80f60d8bc873d5885a8e4145ec21c6bd1904",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": null,
-      "expira": null
-    },
-    {
       "nome": "__cf_bm",
       "valor": "0fcm5ROb8T2abINDAlzeB7N_b3jrkNBtAVP20n6QZQ0-1791913847.8174856-1.0.1.1-HJYY0yd4tdp9DF_B1fIoL3AV4hPOnWIS0egAzn.0MR_OnEEUt9daG1WxuVaX29DegXd5tOCoh5.8aOc0UMlMkknkoHDP8Ujp0TFF8RTdkl2dafRcQjKBjj9amPBMADx3",
       "dominio": ".hcaptcha.com",
@@ -214,8 +204,18 @@
       "expira": "2026-10-13T18:20:47.851Z"
     },
     {
+      "nome": "TS014d0691",
+      "valor": "019e1ebfde3a938a851a8af4d8fa4f5bf7da1d1a9b1ad312c4f31b160bde3a0d0b8c8f0496a1c7f718dce8e6af99651ea2138515f64e237186df06b0dbddd7f2c5c2d7c3476167d571d946096959633cf18ba0c654",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": null,
+      "expira": null
+    },
+    {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000050b6635336545d8e63667c703ae1503bf3d44dfccd1ca098d5a8b6a42a011f0089b8fa65e1130000603ac4bdc9d670cf0d88468fc4b4e80204f6e941dccb907054df20eef46ec759d37bf7b54b5708f4031dafcf1b72737",
+      "valor": "082670627aab2000ef3fbe0837afe4a28951e60b6c36cdac734f0ab400c2b8477551bced7aa26e82085f7248d91130002cb5a0bf734d03f0888bec9d81ca84f32f05b2dba2b6431077a829e824490bf9ab509c071a5517c7ccdcf276b69ea498",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -229,5 +229,5 @@
   "titular_cnpj": "23448109000191",
   "titular_nome": "STUDIO AUDIT LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T17:55:53.621Z"
+  "last_keepalive_at": "2026-10-13T18:00:53.648Z"
 }

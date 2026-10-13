@@ -9,7 +9,7 @@
   "posicao_windows": 7,
   "status": "active",
   "logged_in_at": "2026-10-09T20:57:58.723541+00:00",
-  "last_verified_at": "2026-10-13T17:56:03.934Z",
+  "last_verified_at": "2026-10-13T18:01:03.962Z",
   "last_used_at": "2026-10-09T21:00:19.292Z",
   "error_message": null,
   "cookies": [
@@ -174,18 +174,8 @@
       "expira": null
     },
     {
-      "nome": "__cf_bm",
-      "valor": "EDB5rf4R.FZJ_V8SLR4SAKcf4GhilbSLPplSkU29m.M-1791913559.4551454-1.0.1.1-omDhypIzY0FdqTVoeRppsy7X3q5L9HVe3_i8n0Gna4s9ahUmhVx8KYEGPvsOSxeeZSLeE.QWjt0Ax_TXxxhWjVvvnCWWtLNakygqiV_I.1ULbMpvyYZ6Fov0QM1TWeKm",
-      "dominio": ".hcaptcha.com",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "None",
-      "expira": "2026-10-13T18:15:59.476Z"
-    },
-    {
       "nome": "TS014d0691",
-      "valor": "019e1ebfdee8f200c69be4fa01c08cfc6583c2e040ba01c19075d8744d7117286302bcdc4f6259fe0a83a274246e02a6efdbb8b543f8f7a2b3df3ddb85d320ed2fb10cfcc9f05f54be75819b98efd130c4b0d2f2d7",
+      "valor": "019e1ebfde31f55f4bddd1cac1da806fb94f6c50b2ebdb714ee279c5752d6eb6a239064bfa0e8df639b59f0b46f9da8d099dfb6c96fa000df59a8b51a9d9408bc0eac975b6e2cd318ec41c240eb5b42e8697d0de4b",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -195,13 +185,23 @@
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000ce29789a7e25279d5999cfcafc3dcbcf6930717436745e9d3b63a8e7e02cf5ef08f1791b24113000145bf69bac7d71e89c70e4b75b6fbedce32903549c1f8e8d6a19b84b03e80d8cc9d32bde84f29b325b879b121fef3d30",
+      "valor": "082670627aab2000296966b7c40bf41d63282b90cc9bcabcbedb632da4142ffa543bf86beeeed38c0800a3e8ed1130003b81f3a913c645fed05ddf8ba7eeac5dcfbdfaeb0564047dcd639332de955619b17c7c6a88d5cc22e2da531bfc7c57b1",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
       "samesite": null,
       "expira": null
+    },
+    {
+      "nome": "__cf_bm",
+      "valor": "UMAkSUkMQdZ55hr_59x8H.5QfmmLja..2hUbDzzbDf0-1791914459.4878151-1.0.1.1-H9JXKcEyZyBiRP3tvRYzMqKge4CAd8YbXfXjCMU8ZzqfYzjjYnprLPPi9WYVlnVkZM4f.5NtwEzllrLnC4LYc8sWqdcy2qhp.ZBDxqY9qj5dDDJb_aQtZ0B5kLcePG7r",
+      "dominio": ".hcaptcha.com",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "None",
+      "expira": "2026-10-13T18:30:59.510Z"
     }
   ],
   "total_cookies": 19,
@@ -209,5 +209,5 @@
   "titular_cnpj": "12340921000182",
   "titular_nome": "ALIANCA LEGAL CONSULTORIA DE GESTAO EMPRESARIAL LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T17:56:03.934Z"
+  "last_keepalive_at": "2026-10-13T18:01:03.962Z"
 }

@@ -9,20 +9,10 @@
   "posicao_windows": 8,
   "status": "active",
   "logged_in_at": "2026-10-13T04:40:51.722654+00:00",
-  "last_verified_at": "2026-10-13T11:53:22.473Z",
+  "last_verified_at": "2026-10-13T17:46:11.935Z",
   "last_used_at": null,
   "error_message": null,
   "cookies": [
-    {
-      "nome": "ECAC_NONCE_GOVBR",
-      "valor": "dX3hlRbpKK6E/tHAayTwPWdmZ9RB1cx93DEVfy9f55YZLDc0FD3pVl1T9Q0zegVV+ixrGcT/F9r4kNt0/zExjH8Szzkvpc9f6nnbYOPsbZBtaW5lrlvOI7zpX24KKj0iUHvSfJXU6eK0AhtbVT1F/mYRVzJDadfM+kl8CJTy5hEXK5B7SXmnfjds3WtxiL6mBr+ENAKF9NTlxxOkDhhfRQ==",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/autenticacao/login/govbrsso",
-      "http_only": true,
-      "secure": true,
-      "samesite": "Lax",
-      "expira": "2026-10-13T04:49:09.381037+00:00"
-    },
     {
       "nome": "TS01fe94e8",
       "valor": "019e1ebfdecccc40273c122e3dbf59fc0826e4f18ac83e3a3084c68f54fc3bfaf360ed388bb0b5b58a71ccfa68dcd3b4cd1479759464d36256d481c9df930813bfc528e90fd28781369612e0c15fe9d9e1798c0a47",
@@ -44,22 +34,62 @@
       "expira": null
     },
     {
-      "nome": "__cf_bm",
-      "valor": ".dYTYmrLo5u0fvUYLXo_CmQzpKgUskrXfFHQeDhsixI-1791866260.024706-1.0.1.1-HYofBYyoGnKG7uStGaKR5hRTL1lVRCX3MBcm5eCFFyif2AlqyL037vIu0z5xvQbToeNpCOiE6LFMhj85KJFh8YTNi8eSk095cgK1B0rHJHIGUYQDC693wCSjGj92lHhp",
-      "dominio": ".hcaptcha.com",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "None",
-      "expira": "2026-10-13T05:07:40.042899+00:00"
-    },
-    {
       "nome": "BIGipServer~WEBREC~POOL_RECEITA_443",
       "valor": "rd1o00000000000000000000ffffa194e71do443",
       "dominio": "www.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "assinadoc_cert_type",
+      "valor": "A1",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "COOKIECAV",
+      "valor": "b0a93508a9b234c8009c9ed6feb8c35432753a819d60d436ab2b837ec483fc47d77b46744eba7f23cb749c41c6566dbf6f59fa154692794d5f9914893b4fa3aa",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "ecacrlmp",
+      "valor": "QZgPE54lKbmkR90MEDAxs6zQ+MrVrwTcm7doF+Tc4z4=",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "TS0188162d",
+      "valor": "019e1ebfde9de61fca822918a408e085d53b1d8a94c83e3a3084c68f54fc3bfaf360ed388bb0b5b58a71ccfa68dcd3b4cd14797594e4d6edbd526a8b6fb4d01e49e979c985322ff69bb6fdebd4797490a18db49e5ab298cca255464b05602f220d7b6c0c16",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "xbcmdjfi1ns",
+      "valor": "1",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
       "samesite": "Lax",
       "expira": null
     },
@@ -141,7 +171,7 @@
       "http_only": false,
       "secure": false,
       "samesite": "Lax",
-      "expira": "2027-11-17T04:39:10.903184+00:00"
+      "expira": "2027-11-17T04:39:10.903Z"
     },
     {
       "nome": "GovbrUid_Y7XPxTu9VJlCfRsH",
@@ -151,7 +181,7 @@
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-17T04:40:43.694948+00:00"
+      "expira": "2027-11-17T04:40:43.694Z"
     },
     {
       "nome": "Govbrid",
@@ -161,7 +191,7 @@
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-17T04:40:43.695356+00:00"
+      "expira": "2027-11-17T04:40:43.695Z"
     },
     {
       "nome": "TS0237f57b027",
@@ -174,80 +204,40 @@
       "expira": null
     },
     {
-      "nome": "assinadoc_cert_type",
-      "valor": "A1",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "COOKIECAV",
-      "valor": "b0a93508a9b234c8009c9ed6feb8c35432753a819d60d436ab2b837ec483fc47d77b46744eba7f23cb749c41c6566dbf6f59fa154692794d5f9914893b4fa3aa",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "ecacrlmp",
-      "valor": "QZgPE54lKbmkR90MEDAxs6zQ+MrVrwTcm7doF+Tc4z4=",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
       "nome": "TS014d0691",
-      "valor": "019e1ebfde3fd741fc115275d74e272a74507cb47a05363d735c5690bcced46b5f9f98dd2fab499924a89b57cc3026563cb47aba9627d82370f8c96510f56705e26a7aab0a8367001c9a804422664dd8c55cfd13dd",
+      "valor": "019e1ebfde210350c4cd10dcf9c1208b03612558694afa8f058f936312171bc027a1f9c7954d8354579a3b7600e0f459f4d09cc18c3bcda2b24aa64e2541d952d32c19ae4f0f74cbb02ebf666d253f93d8f3769afd",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "TS0188162d",
-      "valor": "019e1ebfde9de61fca822918a408e085d53b1d8a94c83e3a3084c68f54fc3bfaf360ed388bb0b5b58a71ccfa68dcd3b4cd14797594e4d6edbd526a8b6fb4d01e49e979c985322ff69bb6fdebd4797490a18db49e5ab298cca255464b05602f220d7b6c0c16",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "xbcmdjfi1ns",
-      "valor": "1",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000e7669300b27cb888abcd67f001294938a20a5a247744f51149c26b36e5c5a31308b758d71d1130009ef722be92a5365557267daa2380d97239075eafa5059f4aef27a26a45e9efa3515f116e6c6cf97a066fb1a00dd1b0a0",
+      "valor": "082670627aab20005f54dfb4582d50d9f96e49eb8b3708d925bd49c089a7f8a7593cd4891214c090089dcd0566113000829bb0ffa7880a973d115efaf32b0fe795f8ab53ba093309078cdb83af17d343486935c38fd0adc9e99e8cd8bb398969",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
+    },
+    {
+      "nome": "__cf_bm",
+      "valor": "_PK3d43vB9GLQRh1qp_pl4S1OGe6Q4yk0xWXUOACAig-1791913567.4605234-1.0.1.1-JXScgJIetS4aC5J7h3AAgf7SeC3mbx0jXuhMt9XOdL_deist3tTq.HOtPQmIuKDLay14gkBW5Iwa0KA.Eai.ddK4HLW2GftA0ykjUqAJ_ezSHA6oP_K7uQJDpl3yVwrD",
+      "dominio": ".hcaptcha.com",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "None",
+      "expira": "2026-10-13T18:16:07.485Z"
     }
   ],
-  "total_cookies": 23,
+  "total_cookies": 22,
   "created_at": "2026-09-01T17:49:34.285572+00:00",
   "titular_cnpj": "44158057000199",
   "titular_nome": "AUDIT TECNOLOGIA LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T11:53:22.473Z"
+  "last_keepalive_at": "2026-10-13T17:46:11.935Z"
 }

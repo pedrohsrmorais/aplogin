@@ -238,14 +238,16 @@ async function _manter(caminho, data, gravar) {
     atual.total_cookies     = atual.cookies.length;
     atual.last_keepalive_at = agora;
     atual.last_verified_at  = agora;
+    // Sessão viva prova que o certificado não está bloqueado: some a marca de lotado
+    atual.indisponivel      = null;
     sessions.gravar(caminho, atual);
   }
   return r;
 }
 
-/** Uma volta por todas as sessions ativas (uma de cada vez). */
+/** Uma volta por todas as sessions ativas (uma de cada vez). null = já há uma rodando. */
 async function rodada({ gravar = true } = {}) {
-  if (_emRodada) return [];
+  if (_emRodada) return null;
   _emRodada = true;
   const resumo = [];
   try {

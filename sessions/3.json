@@ -9,20 +9,10 @@
   "posicao_windows": 3,
   "status": "active",
   "logged_in_at": "2026-10-09T16:36:09.698565+00:00",
-  "last_verified_at": "2026-10-13T11:53:18.015Z",
-  "last_used_at": "2026-10-10T00:30:35.768Z",
-  "error_message": "Certificado lotado no eCAC (93003) — detectado em: captura manual pelo painel",
+  "last_verified_at": "2026-10-13T17:45:55.833Z",
+  "last_used_at": "2026-10-13T15:26:51.283Z",
+  "error_message": "Login manual não concluído: login não concluído em 15 min",
   "cookies": [
-    {
-      "nome": "ECAC_NONCE_GOVBR",
-      "valor": "dX3hlRbpKK6E/tHAayTwPYW+D1R0J8r+zJ+kMQx/LcQ49kAdO55/uuLFgRilrGVOAu+ecd8EkB+MPzrVXpm5Uq0Bew+sFJRcHxxPzf4+p6jJBFLai6epMF+fui1R+J7f7POPJJd8TGoUgMkEV1L7WUtho0S/x5jMfCxyEKEhIoPHhk8qlfgLlOsz3/7nwQV+axV/d9HytnY/yo8JqR9Fzg==",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/autenticacao/login/govbrsso",
-      "http_only": true,
-      "secure": true,
-      "samesite": "Lax",
-      "expira": "2026-10-09T16:45:52.852831+00:00"
-    },
     {
       "nome": "TS01fe94e8",
       "valor": "019e1ebfde49bb4798a754d21c92aa24a38021517edfe31baa89f71271d137aa7a718a6afad7c491cc503af082896d4391b806ae2b679a93f1f2f8732943908689c1814ccc74f0e0234ab2f45c8b498920d1bbe673",
@@ -44,22 +34,62 @@
       "expira": null
     },
     {
-      "nome": "__cf_bm",
-      "valor": "mGq3nVtKnoWCORm5sTYQEa94NiGHC069XMAhQXZzL44-1791563310.7434235-1.0.1.1-htDRINqcHVv9M3ucaW5PpePdcDqfLJ1YykOErmY3sjPhPAFX41IsaHedncHWTwGda3MqIdq.HL3nxk0Hj9jDr_4I6sD5SS1hyey_Qa2TUCLufyztEFkKcqRqmRwyOqpU",
-      "dominio": ".hcaptcha.com",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "None",
-      "expira": "2026-10-09T16:58:30.781961+00:00"
-    },
-    {
       "nome": "BIGipServer~WEBREC~POOL_RECEITA_443",
       "valor": "rd1o00000000000000000000ffffa194e71fo443",
       "dominio": "www.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "assinadoc_cert_type",
+      "valor": "A1",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "COOKIECAV",
+      "valor": "1de2093a3ed30fbe3bb0ebcbc70204090a1b688bfc60dddeb190f486908d5171abd12f6eea2b033d3c1799b61c4aca274acdb6b1cde20d003016282b4824c609",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "ecacrlmp",
+      "valor": "EAQAym0Aet4Ap4eWvPs0TQH8K9mBnguZwePGSkazPYU=",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "TS0188162d",
+      "valor": "019e1ebfde7c17db93f42a44eb83885fd994a7d307dfe31baa89f71271d137aa7a718a6afad7c491cc503af082896d4391b806ae2b452e19b8a11d0973534e01964411c15d187420bfbd5e2f9f885cf0ea60aec9e25eaf9a7425c57a8fc46423fe041da239",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "xbcmdjfi1ns",
+      "valor": "1",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
       "samesite": "Lax",
       "expira": null
     },
@@ -111,7 +141,7 @@
       "http_only": false,
       "secure": false,
       "samesite": "Lax",
-      "expira": "2027-11-13T16:35:54.725834+00:00"
+      "expira": "2027-11-13T16:35:54.725Z"
     },
     {
       "nome": "GovbrUid_CDjvWrqyjOTiZArd",
@@ -121,7 +151,7 @@
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-13T16:36:02.322863+00:00"
+      "expira": "2027-11-13T16:36:02.322Z"
     },
     {
       "nome": "Govbrid",
@@ -131,7 +161,7 @@
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-13T16:36:02.323195+00:00"
+      "expira": "2027-11-13T16:36:02.323Z"
     },
     {
       "nome": "TS4666e2e5027",
@@ -144,86 +174,40 @@
       "expira": null
     },
     {
-      "nome": "assinadoc_cert_type",
-      "valor": "A1",
-      "dominio": ".cav.receita.fazenda.gov.br",
+      "nome": "TS014d0691",
+      "valor": "019e1ebfdef62cda817705e20cedbcc0a7fb2cf3967e3608e9c75fc51a56807771bdc08517784702a6a4f3557f89f757643a39380156d57b5d2cd7a13ad37afc1ad1a9ee11140fe29d98caa38961504d7fe9796156",
+      "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
-      "nome": "COOKIECAV",
-      "valor": "1de2093a3ed30fbe3bb0ebcbc70204090a1b688bfc60dddeb190f486908d5171abd12f6eea2b033d3c1799b61c4aca274acdb6b1cde20d003016282b4824c609",
-      "dominio": ".cav.receita.fazenda.gov.br",
+      "nome": "__cf_bm",
+      "valor": "eck13NCYiRaBylOjchAsvx3OSxeD4Cw9wMCOfqLlXoY-1791901255.6138535-1.0.1.1-VRcvkAKYPw44Tbe0U4E2ud.JbjnExzcB2AoX6hSwOnZ7SUJiqghCYhzIxBVBrgHSLFL4Ag4YRSw5Anim0PZT1tmT3fX.UBfN9V4p.RyMLzaePEC1Mh4J7aUpq2XN9VUL",
+      "dominio": ".hcaptcha.com",
       "path": "/",
       "http_only": true,
       "secure": true,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "ecacrlmp",
-      "valor": "EAQAym0Aet4Ap4eWvPs0TQH8K9mBnguZwePGSkazPYU=",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "TS014d0691",
-      "valor": "019e1ebfde3ef1bd3b0ed46b1ba971382e8a0c061899313b124466ab66823c80fe820fc928e6dca3da284fe890711246be5154a9db4e7401c39263deafd96fea053eccc0abccc12e3956345e0ecf8d92a237978055",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "TS0188162d",
-      "valor": "019e1ebfde7c17db93f42a44eb83885fd994a7d307dfe31baa89f71271d137aa7a718a6afad7c491cc503af082896d4391b806ae2b452e19b8a11d0973534e01964411c15d187420bfbd5e2f9f885cf0ea60aec9e25eaf9a7425c57a8fc46423fe041da239",
-      "dominio": ".cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "xbcmdjfi1ns",
-      "valor": "1",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
+      "samesite": "None",
+      "expira": "2026-10-13T14:50:55.655Z"
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab20000620d521c2063599d9a743978f335db5dca79ea50cadc318b00633d813fdb94f087e27df63113000a4aad7f256aa5e030e890852b45569f690e1cf6c7725c9c06371fe48607a6152c730ff71bd9d8c6645449765f8ce61ec",
+      "valor": "082670627aab20004558cb4582b1b376ea37fee6f2c10887a8fdccaf7d31ab8ff5a344ae23ad903d087442dff3113000c11079756c47aa204927e1ad4c747e83dbfa639d6a44f54c8e45c6d3224808a5c56cf48fef42a174549df5272fd18d6c",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     }
   ],
-  "total_cookies": 20,
+  "total_cookies": 19,
   "created_at": "2026-09-01T17:49:34.274470+00:00",
   "titular_cnpj": "44189727000134",
   "titular_nome": "STUDIO VAREJO LTDA",
-  "indisponivel": {
-    "motivo": "certificado_lotado",
-    "codigo_ecac": "93003",
-    "mensagem": "certificado lotado: número máximo de dispositivos conectados (eCAC código 93003). Alguém precisa clicar em 'Sair com Segurança' em outro dispositivo, ou tente mais tarde.",
-    "desde": "2026-10-09T18:22:37.732633+00:00",
-    "origem": "captura manual pelo painel"
-  },
-  "last_keepalive_at": "2026-10-13T11:53:18.015Z"
+  "indisponivel": null,
+  "last_keepalive_at": "2026-10-13T17:45:55.833Z"
 }

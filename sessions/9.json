@@ -11,7 +11,7 @@
   "logged_in_at": "2026-10-08T18:05:12.018730+00:00",
   "last_verified_at": "2026-10-09T14:27:07.113Z",
   "last_used_at": "2026-10-08T19:24:43.414Z",
-  "error_message": "Login manual não concluído: login automático não concluído ([LOGIN] Fluxo falhou após 1 tentativa(s) sem concluir o login.)",
+  "error_message": "Login manual não concluído: o Chrome foi fechado antes de concluir o login",
   "cookies": [
     {
       "nome": "ECAC_NONCE_GOVBR",

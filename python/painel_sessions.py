@@ -34,13 +34,17 @@ import customtkinter as ctk
 
 import captura_manual as captura
 import chrome_perfis
+import restaurar_chromes
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
 SESSIONS_DIR      = captura.SESSIONS_DIR
 ATUALIZAR_MS      = 5_000   # recarrega os JSONs a cada 5s
 EM_USO_MINUTOS    = 30      # last_used_at mais recente que isso = "em uso"
+F5_ATRASADO_MIN   = 12      # F5 da API (a cada 5 min) mais velho que isso = sessão sem manutenção
 NOME_TAREFA_WATCHDOG = "Session Watchdog"   # tarefa agendada que renova sessions
+API_URL           = os.getenv("API_URL", "http://localhost:3067")
+API_SECRET        = os.getenv("API_SECRET", "naruto_ep_48_e_49")   # mesmo padrão do auth.middleware.js
 
 COR_ATIVA   = "#2e9e5b"
 COR_INATIVA = "#c0392b"
@@ -48,23 +52,36 @@ COR_EM_USO  = "#d68910"
 COR_LIVRE   = "gray55"
 
 COLUNAS = [
-    ("ID", 40), ("Certificado", 220), ("Pos.", 45), ("Sessão", 90),
-    ("Login em", 120), ("Último uso", 110), ("Em uso", 110), ("Tempo em uso", 100),
-    ("Cookie", 300), ("Ação", 240),
+    ("ID", 40), ("Certificado", 220), ("Sessão", 90), ("Verificada", 100), ("Chrome", 110),
+    ("Login em", 110), ("Último uso", 100), ("Em uso", 110), ("Tempo em uso", 95),
+    ("Cookie", 290), ("Ação", 250),
 ]
+
+_ultimo_bom: dict = {}   # arquivo → último JSON lido com sucesso
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def ler_sessions() -> list[dict]:
+    """Lê os JSONs. Se um arquivo estiver sendo gravado (JSON incompleto), usa a
+    última leitura boa dele em vez de mostrar uma linha de erro que some no refresh."""
     sessions = []
     for arquivo in SESSIONS_DIR.glob("*.json"):
         try:
-            sessions.append(json.loads(arquivo.read_text(encoding="utf-8")))
+            data = json.loads(arquivo.read_text(encoding="utf-8"))
+            _ultimo_bom[arquivo.name] = data
         except Exception as e:
-            sessions.append({"id": arquivo.stem, "nome": arquivo.name,
-                             "status": "erro", "error_message": f"JSON inválido: {e}"})
+            data = _ultimo_bom.get(arquivo.name) or {
+                "id": int(arquivo.stem) if arquivo.stem.isdigit() else arquivo.stem,
+                "nome": arquivo.name, "status": "erro", "error_message": f"JSON inválido: {e}"}
+        sessions.append(data)
     return sorted(sessions, key=lambda d: (str(type(d.get("id"))), d.get("id")))
+
+
+def api(metodo: str, caminho: str, timeout: float = 5):
+    req = urllib.request.Request(API_URL + caminho, method=metodo, headers={"x-api-secret": API_SECRET})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
 
 
 def parse_iso(valor: str | None) -> datetime | None:
@@ -104,22 +121,15 @@ def _saida(cmd: list[str]) -> str:
         return ""
 
 
-def impedimento_chrome() -> str | None:
-    """Detecta Chrome invisível (outra sessão do Windows) ou o Watchdog rodando.
-
-    A tarefa agendada 'Session Watchdog' roda na sessão 0 (sem tela). O Chrome dela
-    segura a porta 9222 e o perfil, então um Chrome aberto pelo painel nunca aparece
-    — e um taskkill comum não consegue encerrá-lo (acesso negado).
-    """
+def impedimento_chrome(session_id) -> str | None:
+    """Impede o login só se o Chrome DESTE certificado estiver invisível (em outra
+    sessão do Windows, onde o painel não o enxerga nem consegue fechá-lo) ou se o
+    Watchdog estiver rodando. Chromes de outros certificados não atrapalham."""
     minha_sessao = ctypes.c_ulong(0)
     ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(minha_sessao))
 
-    em_outra = []
-    for linha in _saida(["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/FO", "CSV", "/NH"]).splitlines():
-        campos = [c.strip('"') for c in linha.split('","')]
-        if len(campos) >= 4 and campos[0].lower().endswith("chrome.exe") and campos[3].isdigit():
-            if int(campos[3]) != minha_sessao.value:
-                em_outra.append(campos[1])
+    em_outra = [str(p["pid"]) for p in chrome_perfis.processos_do_certificado(session_id)
+                if p["sessao_windows"] != minha_sessao.value]
 
     saida_tarefa = _saida(["schtasks", "/Query", "/TN", NOME_TAREFA_WATCHDOG,
                            "/FO", "CSV", "/NH"]).lower()
@@ -131,13 +141,12 @@ def impedimento_chrome() -> str | None:
     if watchdog:
         partes.append(f"A tarefa agendada '{NOME_TAREFA_WATCHDOG}' está rodando agora.")
     if em_outra:
-        partes.append(f"Há {len(em_outra)} processo(s) do Chrome em outra sessão do Windows "
-                      f"(invisíveis; PIDs {', '.join(em_outra[:6])}).")
-    partes.append("Eles seguram a porta 9222, então o Chrome do painel não aparece.\n\n"
-                  "Em um terminal como ADMINISTRADOR rode:\n"
+        partes.append(f"O Chrome deste certificado (porta {chrome_perfis.porta(session_id)}) está em outra "
+                      f"sessão do Windows, invisível para você (PIDs {', '.join(em_outra[:6])}).")
+    partes.append("Em um terminal como ADMINISTRADOR rode:\n"
                   f'  schtasks /End /TN "{NOME_TAREFA_WATCHDOG}"\n'
-                  "  taskkill /F /IM chrome.exe\n\n"
-                  "E, para a tarefa não voltar a atrapalhar, desative-a enquanto usa o painel.")
+                  + "".join(f"  taskkill /F /T /PID {pid}\n" for pid in em_outra[:6]) +
+                  "\nE, para a tarefa não voltar a atrapalhar, desative-a enquanto usa o painel.")
     return "\n".join(partes)
 
 
@@ -150,6 +159,8 @@ class LinhaSession:
         self.painel     = painel
         self.session_id = session_id
         self.inicio_uso = None   # quando a sequência de uso atual começou
+        self.data       = {}
+        self.chrome_aberto = False
 
         def label(col, **kw):
             lbl = ctk.CTkLabel(frame, text="", anchor="w", **kw)
@@ -164,16 +175,17 @@ class LinhaSession:
         self.lbl_nome.pack(anchor="w")
         self.lbl_erro   = ctk.CTkLabel(cel_nome, text="", anchor="w", text_color=COR_INATIVA,
                                        font=ctk.CTkFont(size=11), wraplength=210, justify="left")
-        self.lbl_pos    = label(2)
-        self.lbl_status = label(3, font=ctk.CTkFont(weight="bold"))
-        self.lbl_login  = label(4)
-        self.lbl_uso    = label(5)
-        self.lbl_em_uso = label(6, font=ctk.CTkFont(weight="bold"))
-        self.lbl_tempo  = label(7)
+        self.lbl_status = label(2, font=ctk.CTkFont(weight="bold"))
+        self.lbl_verif  = label(3)
+        self.lbl_chrome = label(4, font=ctk.CTkFont(weight="bold"))
+        self.lbl_login  = label(5)
+        self.lbl_uso    = label(6)
+        self.lbl_em_uso = label(7, font=ctk.CTkFont(weight="bold"))
+        self.lbl_tempo  = label(8)
 
         cel_cookie = ctk.CTkFrame(frame, fg_color="transparent")
-        cel_cookie.grid(row=linha, column=8, padx=6, pady=4, sticky="w")
-        self.lbl_cookie = ctk.CTkLabel(cel_cookie, text="—", anchor="w", width=220,
+        cel_cookie.grid(row=linha, column=9, padx=6, pady=4, sticky="w")
+        self.lbl_cookie = ctk.CTkLabel(cel_cookie, text="—", anchor="w", width=210,
                                        font=ctk.CTkFont(family="Consolas", size=11))
         self.lbl_cookie.pack(side="left")
         self.btn_copiar = ctk.CTkButton(cel_cookie, text="Copiar", width=60, height=24,
@@ -181,7 +193,7 @@ class LinhaSession:
         self.cookie     = ""
 
         cel_acao = ctk.CTkFrame(frame, fg_color="transparent")
-        cel_acao.grid(row=linha, column=9, padx=6, pady=4, sticky="w")
+        cel_acao.grid(row=linha, column=10, padx=6, pady=4, sticky="w")
         self.btn_acao = ctk.CTkButton(cel_acao, text="Capturar sessão", width=140,
                                       command=self._clicar_acao)
         self.btn_acao.pack(side="left")
@@ -195,17 +207,40 @@ class LinhaSession:
 
         self.lbl_id.configure(text=str(data.get("id")))
         self.lbl_nome.configure(text=data.get("nome") or "—")
-        self.lbl_pos.configure(text=str(data.get("posicao_windows", "—")))
-        lotada = bool(data.get("indisponivel")) and not ativa
-        self.lbl_status.configure(
-            text="● Ativa" if ativa else "● Lotada" if lotada else "● Inativa",
-            text_color=COR_ATIVA if ativa else COR_EM_USO if lotada else COR_INATIVA)
+        lotada = bool(data.get("indisponivel"))
+        if ativa:
+            self.lbl_status.configure(text="● Ativa", text_color=COR_ATIVA)
+        else:
+            self.lbl_status.configure(text="● Lotada" if lotada else "● Inativa",
+                                      text_color=COR_EM_USO if lotada else COR_INATIVA)
         self.lbl_login.configure(text=formatar_data(data.get("logged_in_at")))
         self.lbl_uso.configure(text=formatar_data(data.get("last_used_at")))
+
+        # Verificada = último F5 da API (ou conferência do login). Atrasada = ninguém
+        # está mantendo a sessão (API parada?) e ela pode já ter caído no eCAC.
+        ref  = data.get("last_keepalive_at") or data.get("last_verified_at")
+        mins = minutos_desde(ref)
+        if not ativa or mins is None:
+            self.lbl_verif.configure(text="—", text_color=COR_LIVRE)
+        else:
+            atrasada = mins > F5_ATRASADO_MIN
+            self.lbl_verif.configure(text=f"há {formatar_duracao(mins)}" + (" ⚠" if atrasada else ""),
+                                     text_color=COR_EM_USO if atrasada else COR_ATIVA)
+
+        id_ = data.get("id")
+        if isinstance(id_, int) and chrome_perfis.porta_aberta(id_):
+            self.chrome_aberto = True
+            self.lbl_chrome.configure(text=f"● :{chrome_perfis.porta(id_)}", text_color=COR_ATIVA)
+        else:
+            self.chrome_aberto = False
+            self.lbl_chrome.configure(text="fechado", text_color=COR_LIVRE)
 
         erro = data.get("error_message")
         if erro and not ativa:
             self.lbl_erro.configure(text=erro)
+            self.lbl_erro.pack(anchor="w")
+        elif lotada:
+            self.lbl_erro.configure(text="Lotada no eCAC (93003) até um login dar certo")
             self.lbl_erro.pack(anchor="w")
         else:
             self.lbl_erro.pack_forget()
@@ -251,7 +286,8 @@ class LinhaSession:
                                     state="disabled" if ocupado else "normal")
             self.btn_cancelar.pack(side="left", padx=(6, 0))
         else:
-            self.btn_acao.configure(text="Capturar sessão",
+            ativa = getattr(self, "data", {}).get("status") == "active"
+            self.btn_acao.configure(text="Refazer login" if ativa else "Capturar sessão",
                                     fg_color=ctk.ThemeManager.theme["CTkButton"]["fg_color"],
                                     hover_color=ctk.ThemeManager.theme["CTkButton"]["hover_color"],
                                     state="disabled" if em_login is not None else "normal")
@@ -268,12 +304,15 @@ class Painel(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Sessions eCAC")
-        self.geometry("1560x640")
+        self.geometry("1720x660")
         self.minsize(900, 400)
 
         self.login_em_andamento = None   # id da session com Chrome aberto p/ login manual
         self.capturando         = False
         self.abrindo            = False  # Chrome ainda subindo — "Concluir" fica bloqueado
+        self.verificando        = False  # F5 pela API em andamento (botão Atualizar)
+        self.restaurando        = False  # abrindo os Chromes das sessões ativas
+        self.api_online         = None   # None = ainda não checou
         self._vigia             = 0      # token da thread que vigia se o Chrome fechou
         self.linhas: dict = {}
 
@@ -282,8 +321,13 @@ class Painel(ctk.CTk):
         topo.pack(fill="x", padx=16, pady=(14, 6))
         ctk.CTkLabel(topo, text="Sessions eCAC",
                      font=ctk.CTkFont(size=20, weight="bold")).pack(side="left")
-        ctk.CTkButton(topo, text="Atualizar", width=90,
-                      command=self.atualizar).pack(side="right")
+        self.btn_atualizar = ctk.CTkButton(topo, text="Atualizar", width=110,
+                                           command=self.verificar_agora)
+        self.btn_atualizar.pack(side="right")
+        self.btn_abrir = ctk.CTkButton(topo, text="Abrir Chromes ativos", width=160,
+                                       fg_color="gray40", hover_color="gray30",
+                                       command=self.abrir_chromes_ativos)
+        self.btn_abrir.pack(side="right", padx=(0, 8))
         self.lbl_resumo = ctk.CTkLabel(topo, text="", font=ctk.CTkFont(size=13))
         self.lbl_resumo.pack(side="right", padx=16)
 
@@ -308,7 +352,19 @@ class Painel(ctk.CTk):
     def _agendar_refresh(self):
         self.after(ATUALIZAR_MS, lambda: (self.atualizar(), self._agendar_refresh()))
 
+    def _checar_api(self):
+        """Pergunta à API se está no ar (em thread, para não travar a janela)."""
+        def rodar():
+            try:
+                with urllib.request.urlopen(API_URL + "/api/health", timeout=1.5):
+                    self.api_online = True
+            except Exception:
+                self.api_online = False
+        threading.Thread(target=rodar, daemon=True).start()
+
     def atualizar(self):
+        """Relê os arquivos agora (sem consultar o eCAC — para isso use o botão Atualizar)."""
+        self._checar_api()
         sessions = ler_sessions()
         ids = [d.get("id") for d in sessions]
 
@@ -324,13 +380,83 @@ class Painel(ctk.CTk):
 
         ativas = sum(1 for d in sessions if d.get("status") == "active")
         em_uso = sum(1 for l in self.linhas.values() if l.lbl_em_uso.cget("text") != "Não")
+        chromes = sum(1 for l in self.linhas.values() if l.chrome_aberto)
+
+        recentes = [parse_iso(d.get("last_keepalive_at")) for d in sessions if d.get("status") == "active"]
+        recentes = [r for r in recentes if r]
+        if self.api_online is None:
+            api_txt, api_cor = "API ?", None
+        elif not self.api_online:
+            api_txt, api_cor = "API OFFLINE: ninguém está dando F5, as sessões vão cair", COR_INATIVA
+        elif ativas and (not recentes or minutos_desde(max(recentes).isoformat()) > F5_ATRASADO_MIN):
+            api_txt, api_cor = "API online, mas sem F5 recente", COR_EM_USO
+        else:
+            ultimo = f" · último F5 há {formatar_duracao(minutos_desde(max(recentes).isoformat()))}" if recentes else ""
+            api_txt, api_cor = f"API online{ultimo}", COR_ATIVA
+
         self.lbl_resumo.configure(
-            text=f"{ativas}/{len(sessions)} ativas  ·  {em_uso} em uso  ·  "
-                 f"atualizado {datetime.now():%H:%M:%S}"
-        )
+            text=f"{ativas}/{len(sessions)} ativas  ·  {chromes} Chrome(s) aberto(s)  ·  {em_uso} em uso  ·  "
+                 f"{api_txt}  ·  lido {datetime.now():%H:%M:%S}",
+            text_color=api_cor or ctk.ThemeManager.theme["CTkLabel"]["text_color"])
 
     def status(self, texto: str):
         self.lbl_status.configure(text=texto)
+
+    # ── Botões do topo ────────────────────────────────────────────────────────
+
+    def verificar_agora(self):
+        """Atualizar de verdade: a API dá F5 em cada sessão ativa agora (o mesmo ciclo de
+        5 min), confere o titular e grava o resultado nos arquivos; depois relê a tabela."""
+        if self.verificando:
+            return
+        self.verificando = True
+        self.btn_atualizar.configure(state="disabled", text="Verificando...")
+        self.atualizar()
+        self.status("Verificando no eCAC: F5 em cada sessão ativa (pode levar ~10s por sessão)...")
+
+        def pronto(res, err):
+            self.verificando = False
+            self.btn_atualizar.configure(state="normal", text="Atualizar")
+            self.atualizar()
+            if err:
+                self.status(f"API fora do ar ({err}). A tabela mostra só o que está nos arquivos; "
+                            f"as sessões NÃO estão sendo mantidas. Suba com: pm2 start pm2.config.js")
+            elif res.get("ocupado"):
+                self.status("A API já está fazendo uma verificação — aguarde e clique de novo.")
+            else:
+                itens = res.get("resultado", [])
+                if not itens:
+                    self.status("Nenhuma sessão ativa para verificar.")
+                else:
+                    self.status("Verificado agora: " + " | ".join(
+                        f"{i['nome']}: {i['resultado']}" for i in itens))
+
+        self._em_thread(lambda: api("POST", "/api/sessions/keepalive", timeout=240), pronto)
+
+    def abrir_chromes_ativos(self):
+        """Abre (e deixa aberto) o Chrome de cada sessão ativa que ainda não tem um."""
+        if self.restaurando or self.login_em_andamento is not None:
+            self.status("Termine o login em andamento antes de abrir os Chromes."
+                        if self.login_em_andamento is not None else "Já estou abrindo os Chromes...")
+            return
+        self.restaurando = True
+        self.btn_abrir.configure(state="disabled", text="Abrindo...")
+
+        def alvo():
+            return restaurar_chromes.restaurar_ativos(
+                ao_progredir=lambda t: self.after(0, lambda: self.status(t.strip())))
+
+        def pronto(res, err):
+            self.restaurando = False
+            self.btn_abrir.configure(state="normal", text="Abrir Chromes ativos")
+            self.atualizar()
+            if err:
+                self.status(f"Erro ao abrir os Chromes: {err}")
+                return
+            self.status("Chromes: " + " | ".join(f"{r['nome']}: {r['resultado']}" for r in res)
+                        if res else "Nenhuma sessão ativa para abrir.")
+
+        self._em_thread(alvo, pronto)
 
     def _redesenhar_botoes(self):
         for linha in self.linhas.values():
@@ -350,12 +476,20 @@ class Painel(ctk.CTk):
 
     def iniciar_login(self, data: dict):
         nome = data.get("nome")
-        problema = impedimento_chrome()
+        if self.restaurando:
+            self.status("Aguarde: estou abrindo os Chromes das sessões ativas.")
+            return
+        problema = impedimento_chrome(data.get("id"))
         if problema:
             messagebox.showerror("Não dá para abrir o Chrome agora", problema)
             return
+        aviso_ativa = ""
+        if data.get("status") == "active":
+            aviso_ativa = ("ATENÇÃO: esta sessão está ATIVA. Refazer o login fecha o Chrome dela "
+                           "(se estiver aberto) e troca os cookies; se o login falhar, ela fica sem Chrome.\n\n")
         if not messagebox.askokcancel(
             "Capturar sessão",
+            f"{aviso_ativa}"
             f"Abrir o Chrome para logar com o certificado:\n\n"
             f"  {data.get('razao_social') or nome}\n"
             f"  CNPJ {captura.formatar_cnpj(data.get('cnpj')) if data.get('cnpj') else '(não cadastrado)'}\n\n"

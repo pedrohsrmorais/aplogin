@@ -14,6 +14,7 @@ const fs           = require("fs");
 const path         = require("path");
 const { execFile } = require("child_process");
 const loginManual  = require("../services/login_manual.service");
+const keepalive    = require("../services/keepalive.service");
 const {
   SESSIONS_DIR,
   lerSession:             _lerSession,
@@ -303,6 +304,17 @@ function verificarTodasSessions(req, res) {
   });
 }
 
+/** F5 agora em todas as sessions ativas (o mesmo do ciclo de 5 min) e devolve o resultado. */
+async function keepaliveAgora(req, res) {
+  const resumo = await keepalive.rodada();
+  if (resumo === null) {
+    return res.status(409).json({ ok: false, ocupado: true, message: "Já há uma verificação em andamento." });
+  }
+  return res.json({ ok: true, verificadas: resumo.length, resultado: resumo.map((s) => ({
+    id: s.id, nome: s.nome, resultado: s.resultado, via: s.via || null, detalhe: s.detalhe || null,
+  })) });
+}
+
 function obterLogs(req, res) {
   const n = parseInt(req.query.lines || "50", 10);
 
@@ -345,6 +357,7 @@ module.exports = {
   obterSessionAtiva,
   forcarRenovacao,
   verificarTodasSessions,
+  keepaliveAgora,
   obterLogs,
   obterLogJob,
 };

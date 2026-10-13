@@ -118,8 +118,11 @@ function bloqueio(data) {
   return ind && ind.restante_s > 0 ? ind : null;
 }
 
+// Escreve em .tmp e troca: o painel e o Python nunca leem o JSON pela metade
 function _gravar(filePath, data) {
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
+  fs.renameSync(tmp, filePath);
 }
 
 function marcarIndisponivel(filePath, data, mensagem, origem) {

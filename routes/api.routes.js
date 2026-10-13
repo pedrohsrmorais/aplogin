@@ -7,6 +7,7 @@ const {
   obterSessionAtiva,
   forcarRenovacao,
   verificarTodasSessions,
+  keepaliveAgora,
   obterLogs,
   obterLogJob,
 } = require("../controllers/login_ecac.controller");
@@ -22,6 +23,7 @@ router.get("/handshake/protocolo", protocolo);
 router.get("/sessions",          listarSessions);
 router.get("/sessions/ativa",    obterSessionAtiva);
 router.post("/sessions/verificar", verificarTodasSessions);
+router.post("/sessions/keepalive", keepaliveAgora);
 router.get("/sessions/:id",      obterSession);
 router.post("/sessions/:id/renovar", forcarRenovacao);
 

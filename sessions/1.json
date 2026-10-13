@@ -9,7 +9,7 @@
   "posicao_windows": 1,
   "status": "active",
   "logged_in_at": "2026-10-09T13:51:21.417204+00:00",
-  "last_verified_at": "2026-10-13T17:45:53.628Z",
+  "last_verified_at": "2026-10-13T17:55:53.621Z",
   "last_used_at": "2026-10-13T14:32:13.015Z",
   "error_message": null,
   "cookies": [
@@ -194,18 +194,8 @@
       "expira": null
     },
     {
-      "nome": "__cf_bm",
-      "valor": "ppKFecVyjQFGq1JYRkU6SxMT6zy_OmmO4vN4kwhrEZc-1791912947.6840775-1.0.1.1-zXliDpGGghWFjRen6w65t8dg.OK_BJk6uvcV7jvcCWqwx0OKKfqCyTCBNieLP_zKW29K3pscpNTP5Dunli64mBv1gUiWlVOHvpiMgtA.qtYwIzXd0L1dVy.0kTRokQsz",
-      "dominio": ".hcaptcha.com",
-      "path": "/",
-      "http_only": true,
-      "secure": true,
-      "samesite": "None",
-      "expira": "2026-10-13T18:05:47.739Z"
-    },
-    {
       "nome": "TS014d0691",
-      "valor": "019e1ebfde4e3363e17d6760981ed9f9f4782b9ae31a9b7a0e79f3683efd79c851338abe6557ddab60e0cfbc799b6b5e512fe5ec4cacafb268d6391ac6b773e44bb3b2b16c43fa88a0b484f8560190233b42cde4fb",
+      "valor": "019e1ebfde182f97dfcb6821dc493f76422ce49056f94321bbe45f41979e27ab6c5a2330d7f87fc42c2ddb5cb4aca7c86c2b8e88222e5a4b8742f865261602d30f48ee80f60d8bc873d5885a8e4145ec21c6bd1904",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -214,8 +204,18 @@
       "expira": null
     },
     {
+      "nome": "__cf_bm",
+      "valor": "0fcm5ROb8T2abINDAlzeB7N_b3jrkNBtAVP20n6QZQ0-1791913847.8174856-1.0.1.1-HJYY0yd4tdp9DF_B1fIoL3AV4hPOnWIS0egAzn.0MR_OnEEUt9daG1WxuVaX29DegXd5tOCoh5.8aOc0UMlMkknkoHDP8Ujp0TFF8RTdkl2dafRcQjKBjj9amPBMADx3",
+      "dominio": ".hcaptcha.com",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "None",
+      "expira": "2026-10-13T18:20:47.851Z"
+    },
+    {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000e6db66b21703f7033e90898cafae8020eb774fdc158eaec267ad52a7ffe5b50308c312855c1130007163a556477608c60f9759a7508eba01869aead75274e58b74a8ab91b48d1ca72ed3823b8a89aa7cd7eccbcc9c869167",
+      "valor": "082670627aab2000050b6635336545d8e63667c703ae1503bf3d44dfccd1ca098d5a8b6a42a011f0089b8fa65e1130000603ac4bdc9d670cf0d88468fc4b4e80204f6e941dccb907054df20eef46ec759d37bf7b54b5708f4031dafcf1b72737",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -229,5 +229,5 @@
   "titular_cnpj": "23448109000191",
   "titular_nome": "STUDIO AUDIT LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T17:45:53.628Z"
+  "last_keepalive_at": "2026-10-13T17:55:53.621Z"
 }

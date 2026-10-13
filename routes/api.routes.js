@@ -12,6 +12,11 @@ const {
   obterLogJob,
 } = require("../controllers/login_ecac.controller");
 const { handshake, protocolo } = require("../controllers/handshake.controller");
+const {
+  listarSessionsOps,
+  obterSessionAtivaOps,
+  obterSessionOps,
+} = require("../controllers/sessions_ops.controller");
 
 const router = Router();
 
@@ -26,6 +31,10 @@ router.post("/sessions/verificar", verificarTodasSessions);
 router.post("/sessions/keepalive", keepaliveAgora);
 router.get("/sessions/:id",      obterSession);
 router.post("/sessions/:id/renovar", forcarRenovacao);
+
+router.get("/ops/sessions",          listarSessionsOps);
+router.get("/ops/sessions/ativa",    obterSessionAtivaOps);
+router.get("/ops/sessions/:id",      obterSessionOps);
 
 router.get("/logs",              obterLogs);
 router.get("/logs/job/:jobId",   obterLogJob);

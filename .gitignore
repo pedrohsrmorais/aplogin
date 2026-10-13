@@ -63,3 +63,5 @@ _chrome_profile_ecac
 _chrome_profile_receita
 _chrome_debug_profile
 _chrome_perfis
+
+__pycache__

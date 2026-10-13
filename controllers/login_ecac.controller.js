@@ -3,66 +3,64 @@
  * ========================
  * Controller responsável por:
  *   - Listar sessions disponíveis
- *   - Retornar uma session ativa (com cookies prontos)
- *   - Detectar session inativa e disparar o session_renewer.py para renová-la
+ *   - Retornar a session do certificado pedido (com cookies prontos)
+ *   - Session inativa → entra na fila de login (services/login_manual.service):
+ *     das 19h às 9h o standalone loga sozinho; no restante um operador loga.
+ *     A requisição fica aberta até o login concluir e recebe o cookie.
  *   - Retornar status de todas as sessions
  */
 
-const fs             = require("fs");
-const path           = require("path");
-const { execFile }   = require("child_process");
-const { randomUUID } = require("crypto");
+const fs           = require("fs");
+const path         = require("path");
+const { execFile } = require("child_process");
+const loginManual  = require("../services/login_manual.service");
+const {
+  SESSIONS_DIR,
+  lerSession:             _lerSession,
+  listarArquivosSessions: _listarArquivosSessions,
+  procurarSession:        _procurarSession,
+  sessionDisponivel:      _sessionDisponivel,
+  cookieHeader:           _cookieHeader,
+  identificacao,
+  marcarUso,
+  indisponibilidade,
+  bloqueio,
+  liberar,
+} = require("../services/sessions.service");
 
 // ── Caminhos ──────────────────────────────────────────────────────────────────
 
-const SESSIONS_DIR   = path.resolve(__dirname, "../sessions");
 const PYTHON_DIR     = path.resolve(__dirname, "../python");
-const RENEWER_SCRIPT = path.join(PYTHON_DIR, "session_renewer.py");
 const CHECKER_SCRIPT = path.join(PYTHON_DIR, "session_checker.py");
 const LOGS_DIR       = path.resolve(__dirname, "../logs");
 const PYTHON_LOGS    = path.join(PYTHON_DIR, "logs");
 const LOG_OUT        = path.join(LOGS_DIR, "api-out.log");
 const LOG_ERR        = path.join(LOGS_DIR, "api-error.log");
 
-// ── Modo de login ─────────────────────────────────────────────────────────────
-// Versão inicial: login 100% MANUAL pelo painel (python/painel_sessions.py).
-// O login automático (session_renewer.py → standalone_login.py) fica desligado;
-// para religar, suba a API com AUTO_LOGIN=1.
-const AUTO_LOGIN = process.env.AUTO_LOGIN === "1";
-const MSG_LOGIN_MANUAL =
-  "Login automático desativado — faça o login manual pelo painel (python/painel_sessions.py).";
+// Quanto tempo a requisição fica aberta esperando o login concluir.
+// Passou disso → 202 com o job_id; o cliente pede de novo e pega o cookie.
+const AGUARDAR_LOGIN_S = parseInt(process.env.AGUARDAR_LOGIN_S || "600", 10);
 
-// ── Diagnóstico de caminhos (aparece no console ao subir o servidor) ──────────
 console.log("[Controller] SESSIONS_DIR →", SESSIONS_DIR);
 console.log("[Controller] PYTHON_DIR   →", PYTHON_DIR);
-console.log("[Controller] AUTO_LOGIN   →", AUTO_LOGIN ? "ligado" : "DESLIGADO (login manual)");
-
-// ── Estado em memória para evitar disparos paralelos ─────────────────────────
-// Mapeia cert_id → jobId enquanto o renewer estiver rodando para aquele cert.
-
-const _renewingInProgress = new Map();
+console.log("[Controller] Modo de login →", loginManual.descricaoHorario(), `| agora: ${loginManual.modoLogin()}`);
+console.log("[Controller] Espera p/ login →", AGUARDAR_LOGIN_S, "s por requisição");
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function _lerSession(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf-8"));
-  } catch (e) {
-    console.error(`[Controller] Erro ao ler session '${filePath}':`, e.message);
-    return null;
-  }
-}
+/** Marca last_used_at e envia a session com os cookies. */
+function _enviarSession(res, filePath, data) {
+  marcarUso(filePath, data);
 
-function _listarArquivosSessions() {
-  if (!fs.existsSync(SESSIONS_DIR)) {
-    console.warn("[Controller] Diretório sessions/ não encontrado:", SESSIONS_DIR);
-    return [];
-  }
-  return fs
-    .readdirSync(SESSIONS_DIR)
-    .filter((f) => f.endsWith(".json"))
-    .sort()
-    .map((f) => path.join(SESSIONS_DIR, f));
+  return res.json({
+    ok:            true,
+    ...identificacao(data),
+    status:        "active",
+    logged_in_at:  data.logged_in_at,
+    total_cookies: data.total_cookies,
+    cookie_header: _cookieHeader(data.cookies),
+    cookies:       data.cookies,
+  });
 }
 
 function lerUltimasLinhas(filePath, n) {
@@ -73,47 +71,6 @@ function lerUltimasLinhas(filePath, n) {
   } catch (e) {
     return [];
   }
-}
-
-/**
- * Dispara o session_renewer.py de forma assíncrona para um cert específico.
- * Retorna o jobId gerado, ou null se já estiver renovando.
- * @param {number|string} certId
- * @returns {string|null} jobId
- */
-function _dispararRenewer(certId) {
-  if (!AUTO_LOGIN) {
-    console.log(`[Controller] AUTO_LOGIN desligado — renewer NÃO disparado para session ${certId}`);
-    return null;
-  }
-
-  if (_renewingInProgress.get(certId)) {
-    console.log(`[Controller] Renewer já em andamento para session ${certId} — ignorando disparo duplo`);
-    return null;
-  }
-
-  const jobId = randomUUID().split("-")[0];
-  _renewingInProgress.set(certId, jobId);
-  console.log(`[Controller] Disparando session_renewer.py para session ${certId} | job=${jobId}`);
-
-  execFile(
-    "python",
-    [RENEWER_SCRIPT, "--session-id", String(certId), "--job-id", jobId],
-    { env: { ...process.env }, cwd: PYTHON_DIR },
-    (err, stdout, stderr) => {
-      _renewingInProgress.delete(certId);
-
-      if (err) {
-        console.error(`[Controller] session_renewer falhou para session ${certId} | job=${jobId}:`, err.message);
-        if (stderr) console.error("[Controller] stderr:", stderr.trim());
-      } else {
-        console.log(`[Controller] session_renewer concluído para session ${certId} | job=${jobId}`);
-        if (stdout) console.log("[Controller] stdout:", stdout.trim());
-      }
-    }
-  );
-
-  return jobId;
 }
 
 function _dispararChecker() {
@@ -134,6 +91,95 @@ function _dispararChecker() {
   );
 }
 
+/** Certificado lotado no eCAC: o cliente deve usar outro certificado até a liberação. */
+function _responderIndisponivel(res, data, ind) {
+  if (ind?.restante_s) res.set("Retry-After", String(ind.restante_s));
+  return res.status(503).json({
+    ok:                    false,
+    ...identificacao(data),
+    status:                "certificado_lotado",
+    indisponivel:          true,
+    codigo_ecac:           "93003",
+    indisponivel_desde:    ind?.desde || null,
+    origem:                ind?.origem || null,
+    tentar_novamente_em_s: ind?.restante_s || null,
+    message:               `Certificado '${data.nome}' indisponível no momento: limite de dispositivos ` +
+                           `conectados no eCAC (código 93003). Use outro certificado até a liberação.`,
+  });
+}
+
+/**
+ * Coloca o certificado na fila de login (ou reaproveita o job dele) e espera
+ * concluir. Tudo que acontece com a requisição vai para a janela do job.
+ */
+async function _aguardarLogin(req, res, certId, filePath, data) {
+  const cliente = req.ip;
+
+  // Certificado lotado (marcado pelo painel, captura ou login anterior): responde
+  // na hora, sem tentar logar, até o prazo de nova tentativa
+  const bloq = bloqueio(data);
+  if (bloq) return _responderIndisponivel(res, data, bloq);
+
+  const { job } = loginManual.obterOuCriarJob(certId, data.nome);
+  const fila    = loginManual.posicaoNaFila(job);
+
+  loginManual.logJob(job,
+    `→ REQUEST  ${req.method} ${req.originalUrl} | cliente ${cliente} | ` +
+    `sem session ativa — aguardando login ${job.modo || loginManual.modoLogin()} (até ${AGUARDAR_LOGIN_S}s)` +
+    (fila > 0 ? ` | posição na fila: ${fila}` : ""));
+
+  const resultado = await loginManual.aguardarJob(job, AGUARDAR_LOGIN_S * 1000, res);
+
+  if (resultado === "desconectou") {
+    loginManual.logJob(job, `[X] Cliente ${cliente} desconectou antes da resposta (o login segue; ele pega o cookie ao pedir de novo)`);
+    return;
+  }
+
+  if (resultado === "ok") {
+    const nova = _lerSession(filePath);
+    if (_sessionDisponivel(nova)) {
+      _enviarSession(res, filePath, nova);
+      loginManual.logJob(job,
+        `← RESPONSE 200 → ${cliente} | session '${nova.nome}' ativa | ${nova.total_cookies} cookies entregues`);
+      return;
+    }
+  }
+
+  if (resultado === "lotado") {
+    const atual = _lerSession(filePath) || data;
+    _responderIndisponivel(res, atual, indisponibilidade(atual));
+    loginManual.logJob(job, `← RESPONSE 503 → ${cliente} | certificado indisponível (lotado, eCAC 93003)`);
+    return;
+  }
+
+  if (resultado === "timeout") {
+    res.status(202).json({
+      ok:           false,
+      id:           data.id,
+      nome:         data.nome,
+      status:       "login_manual_em_andamento",
+      modo:         job.modo || null,
+      job_id:       job.id,
+      posicao_fila: loginManual.posicaoNaFila(job),
+      message:      `Login de '${data.nome}' ainda em andamento. Peça de novo em instantes.`,
+    });
+    loginManual.logJob(job, `← RESPONSE 202 → ${cliente} | login ainda em andamento (cliente deve pedir de novo)`);
+    return;
+  }
+
+  const motivo = job.motivo || "login não concluído";
+  res.status(503).json({
+    ok:      false,
+    id:      data.id,
+    nome:    data.nome,
+    status:  "login_manual_falhou",
+    modo:    job.modo || null,
+    job_id:  job.id,
+    message: `Não foi possível obter a session de '${data.nome}': ${motivo}`,
+  });
+  loginManual.logJob(job, `← RESPONSE 503 → ${cliente} | ${motivo}`);
+}
+
 // ── Controllers ───────────────────────────────────────────────────────────────
 
 function listarSessions(req, res) {
@@ -151,83 +197,40 @@ function listarSessions(req, res) {
     if (!data) return null;
 
     return {
-      id:               data.id,
-      nome:             data.nome,
+      ...identificacao(data),
+      titular_cnpj:     data.titular_cnpj || null,
       status:           data.status,
       logged_in_at:     data.logged_in_at,
       last_verified_at: data.last_verified_at,
       last_used_at:     data.last_used_at,
+      last_keepalive_at: data.last_keepalive_at || null,
       total_cookies:    data.total_cookies || 0,
       error_message:    data.error_message,
-      renovando:        !!_renewingInProgress.get(data.id),
-      job_id:           _renewingInProgress.get(data.id) || null,
+      indisponivel:     indisponibilidade(data),
+      login_manual:     loginManual.statusJob(data.id),
     };
   }).filter(Boolean);
 
-  return res.json({ ok: true, total: sessions.length, sessions });
+  return res.json({ ok: true, total: sessions.length, modo_login_agora: loginManual.modoLogin(), sessions });
 }
 
-function obterSession(req, res) {
-  const certId   = parseInt(req.params.id, 10);
-  const filePath = path.join(SESSIONS_DIR, `${certId}.json`);
+async function obterSession(req, res) {
+  const idOuNome = req.params.id;
+  const sessao   = _procurarSession(idOuNome);
 
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({ ok: false, error: `Session '${certId}' não encontrada` });
+  if (!sessao) {
+    return res.status(404).json({ ok: false, error: `Session '${idOuNome}' não encontrada` });
   }
 
-  const data = _lerSession(filePath);
-  if (!data) {
-    return res.status(500).json({ ok: false, error: "Erro ao ler arquivo de session" });
+  const { caminho: filePath, data } = sessao;
+
+  // 1. Tem session disponível → devolve o cookie na hora
+  if (_sessionDisponivel(data)) {
+    return _enviarSession(res, filePath, data);
   }
 
-  if (data.status === "active" && data.cookies && data.cookies.length > 0) {
-    try {
-      data.last_used_at = new Date().toISOString();
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
-    } catch (e) {
-      console.warn("[Controller] Não foi possível atualizar last_used_at:", e.message);
-    }
-
-    return res.json({
-      ok:            true,
-      id:            data.id,
-      nome:          data.nome,
-      status:        "active",
-      logged_in_at:  data.logged_in_at,
-      total_cookies: data.total_cookies,
-      cookies:       data.cookies,
-    });
-  }
-
-  if (!AUTO_LOGIN) {
-    return res.status(409).json({
-      ok:            false,
-      id:            data.id,
-      nome:          data.nome,
-      status:        "inactive",
-      message:       `Session ${certId} inativa. ${MSG_LOGIN_MANUAL}`,
-      erro_anterior: data.error_message || null,
-    });
-  }
-
-  if (_renewingInProgress.get(certId)) {
-    return res.status(202).json({
-      ok:      false,
-      status:  "renewing",
-      job_id:  _renewingInProgress.get(certId),
-      message: `Session ${certId} está sendo renovada. Tente novamente em alguns instantes.`,
-    });
-  }
-
-  const jobId = _dispararRenewer(certId);
-
-  return res.status(202).json({
-    ok:            false,
-    status:        "renewing",
-    job_id:        jobId,
-    message:       `Session ${certId} estava inativa. Renovação iniciada.`,
-    erro_anterior: data.error_message || null,
-  });
+  // 2. Sem session → fila de login (automático ou manual, pelo horário)
+  return _aguardarLogin(req, res, data.id, filePath, data);
 }
 
 function obterSessionAtiva(req, res) {
@@ -244,100 +247,50 @@ function obterSessionAtiva(req, res) {
     const data = _lerSession(filePath);
     if (!data) continue;
 
-    if (data.status === "active" && data.cookies && data.cookies.length > 0) {
-      try {
-        data.last_used_at = new Date().toISOString();
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
-      } catch (e) {
-        console.warn("[Controller] Não foi possível atualizar last_used_at:", e.message);
-      }
-
-      return res.json({
-        ok:            true,
-        id:            data.id,
-        nome:          data.nome,
-        status:        "active",
-        logged_in_at:  data.logged_in_at,
-        total_cookies: data.total_cookies,
-        cookies:       data.cookies,
-      });
+    if (_sessionDisponivel(data)) {
+      return _enviarSession(res, filePath, data);
     }
   }
 
+  // Sem certificado definido não dá para saber qual login abrir: o cliente
+  // deve pedir GET /api/sessions/:id, que inicia o login daquele certificado.
   const inativas = arquivos
     .map(_lerSession)
     .filter((d) => d && d.status !== "active");
 
-  if (!AUTO_LOGIN) {
-    return res.status(409).json({
-      ok:       false,
-      status:   "inactive",
-      message:  `Nenhuma session ativa disponível. ${MSG_LOGIN_MANUAL}`,
-      inativas: inativas.map((d) => ({ id: d.id, nome: d.nome })),
-    });
-  }
-
-  const jobs = [];
-  for (const data of inativas) {
-    if (!_renewingInProgress.get(data.id)) {
-      const jobId = _dispararRenewer(data.id);
-      jobs.push({ id: data.id, job_id: jobId });
-    }
-  }
-
-  return res.status(202).json({
-    ok:      false,
-    status:  "renewing",
-    message: "Nenhuma session ativa disponível. Renovação iniciada para sessions inativas.",
-    jobs,
+  return res.status(409).json({
+    ok:       false,
+    status:   "inactive",
+    message:  "Nenhuma session ativa disponível. Peça o certificado desejado em " +
+              "GET /api/sessions/:id para iniciar o login dele.",
+    inativas: inativas.map((d) => ({ id: d.id, nome: d.nome })),
   });
 }
 
 function forcarRenovacao(req, res) {
-  const certId   = parseInt(req.params.id, 10);
-  const filePath = path.join(SESSIONS_DIR, `${certId}.json`);
-
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({ ok: false, error: `Session '${certId}' não encontrada` });
+  const sessao = _procurarSession(req.params.id);
+  if (!sessao) {
+    return res.status(404).json({ ok: false, error: `Session '${req.params.id}' não encontrada` });
   }
+  const { caminho, data } = sessao;
+  const certId = data.id;
 
-  // Sem login automático, "renovar" apagaria uma sessão válida sem ter como
-  // repor — então não mexe em nada e orienta o login manual.
-  if (!AUTO_LOGIN) {
-    return res.status(409).json({
-      ok:      false,
-      status:  "manual",
-      message: `Nada foi alterado na session ${certId}. ${MSG_LOGIN_MANUAL}`,
-    });
+  // A session atual NÃO é invalidada — continua servindo até os cookies novos
+  // chegarem. Renovação pedida explicitamente = liberar e tentar de novo mesmo se lotado.
+  if (liberar(caminho, data)) {
+    console.log(`[Controller] Session ${certId} liberada da indisponibilidade (renovação forçada por ${req.ip})`);
   }
-
-  if (_renewingInProgress.get(certId)) {
-    return res.status(202).json({
-      ok:      false,
-      status:  "renewing",
-      job_id:  _renewingInProgress.get(certId),
-      message: `Session ${certId} já está em processo de renovação.`,
-    });
-  }
-
-  try {
-    const data = _lerSession(filePath);
-    if (data) {
-      data.status        = "inactive";
-      data.error_message = "Renovação forçada via API";
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
-    }
-  } catch (e) {
-    console.warn("[Controller] Não foi possível marcar session como inativa:", e.message);
-  }
-
-  const jobId = _dispararRenewer(certId);
-
+  const { job } = loginManual.obterOuCriarJob(certId, data.nome || `Session ${certId}`);
+  loginManual.logJob(job, `→ REQUEST  ${req.method} ${req.originalUrl} | cliente ${req.ip} | renovação forçada`);
+  loginManual.logJob(job, `← RESPONSE 202 → ${req.ip} | login iniciado (job ${job.id})`);
   return res.status(202).json({
-    ok:      true,
-    status:  "renewing",
-    job_id:  jobId,
-    message: `Renovação forçada iniciada para session ${certId}.`,
+    ok:           true,
+    status:       "login_manual_em_andamento",
+    modo:         job.modo || loginManual.modoLogin(),
+    job_id:       job.id,
+    posicao_fila: loginManual.posicaoNaFila(job),
+    message:      `Login iniciado para session ${certId}. ` +
+                  `Peça GET /api/sessions/${certId} para receber o cookie quando concluir.`,
   });
 }
 
@@ -364,9 +317,13 @@ function obterLogs(req, res) {
 function obterLogJob(req, res) {
   const { jobId } = req.params;
   const n         = parseInt(req.query.lines || "100", 10);
-  const logPath   = path.join(PYTHON_LOGS, `session_renewer_${jobId}.log`);
+  const logPath   = [
+    `login_manual_${jobId}.log`,
+    `login_manual_${jobId}_api.log`,
+    `session_renewer_${jobId}.log`,
+  ].map((f) => path.join(PYTHON_LOGS, f)).find((p) => fs.existsSync(p));
 
-  if (!fs.existsSync(logPath)) {
+  if (!logPath) {
     return res.status(404).json({
       ok:    false,
       error: `Log do job '${jobId}' não encontrado. Pode ainda estar iniciando.`,

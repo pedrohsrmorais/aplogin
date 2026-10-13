@@ -235,15 +235,38 @@ def _encontrar_chrome() -> str | None:
     return None
 
 
-def abrir_chrome() -> bool:
-    """Fecha instâncias anteriores, limpa perfil dedicado e abre o Chrome."""
+_SESSION_CHROME = None   # definido por configurar_session(): Chrome próprio do certificado
 
-    # 1. Fecha instâncias anteriores (garante porta de debug limpa)
-    logger.info("[CHROME] Encerrando instâncias anteriores do Chrome...")
+
+def configurar_session(session_id: int):
+    """Usa o Chrome do certificado (porta e perfil próprios) — os dos outros
+    certificados continuam abertos. Sem isso, usa o Chrome único antigo (porta 9222)."""
+    global CDP_PORT, CDP_URL, CHROME_USER_DATA_DIR, CHROME_FLAGS, _SESSION_CHROME
+    import chrome_perfis
+    _SESSION_CHROME      = session_id
+    CDP_PORT             = chrome_perfis.porta(session_id)
+    CDP_URL              = chrome_perfis.cdp_url(session_id)
+    CHROME_USER_DATA_DIR = chrome_perfis.perfil(session_id)
+    CHROME_FLAGS         = chrome_perfis.flags(session_id)
+
+
+def _encerrar_chrome():
+    if _SESSION_CHROME is not None:
+        import chrome_perfis
+        chrome_perfis.fechar(_SESSION_CHROME)
+        return
     for proc in ("chrome.exe", "chromium.exe", "chromium-browser"):
         subprocess.run(f"taskkill /F /IM {proc}", shell=True, capture_output=True)
     subprocess.run("pkill -f 'Google Chrome'", shell=True, capture_output=True)
     subprocess.run("pkill -f chromium",        shell=True, capture_output=True)
+
+
+def abrir_chrome() -> bool:
+    """Fecha a instância anterior, limpa perfil dedicado e abre o Chrome."""
+
+    # 1. Fecha a instância anterior (garante porta de debug limpa)
+    logger.info(f"[CHROME] Encerrando Chrome anterior (porta {CDP_PORT})...")
+    _encerrar_chrome()
     time.sleep(2)
 
     # 2. Limpa perfil dedicado → sessão limpa a cada execução
@@ -269,11 +292,8 @@ def abrir_chrome() -> bool:
 
 def _fechar_chrome_e_aguardar(espera_s: float = 5.0):
     """Fecha o Chrome e aguarda os processos encerrarem."""
-    logger.info(f"[CHROME] Fechando Chrome e aguardando {espera_s:.0f}s...")
-    for proc in ("chrome.exe", "chromium.exe", "chromium-browser"):
-        subprocess.run(f"taskkill /F /IM {proc}", shell=True, capture_output=True)
-    subprocess.run("pkill -f 'Google Chrome'", shell=True, capture_output=True)
-    subprocess.run("pkill -f chromium",        shell=True, capture_output=True)
+    logger.info(f"[CHROME] Fechando Chrome (porta {CDP_PORT}) e aguardando {espera_s:.0f}s...")
+    _encerrar_chrome()
     time.sleep(espera_s)
 
 

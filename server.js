@@ -1,10 +1,12 @@
 const express = require("express");
 const apiRoutes = require("./routes/api.routes");
+const logMiddleware = require("./middlewares/log.middleware");
 
 const app = express();
 const PORT = process.env.PORT || 3067;
 
 app.use(express.json());
+app.use(logMiddleware);
 
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -34,6 +36,7 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("[SERVER] Rodando em 0.0.0.0:" + PORT);
   console.log("[SERVER] Local:  http://localhost:" + PORT);
   console.log("[SERVER] Rede:   http://192.168.4.175:" + PORT);
+  require("./services/keepalive.service").iniciar();
 });
 
 module.exports = app;

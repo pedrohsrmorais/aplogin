@@ -1,26 +1,31 @@
 {
   "id": 3,
   "nome": "Studio Varejo",
+  "profile_key": "varejo",
+  "empresa": "Studio Varejo",
+  "cnpj": "44189727000134",
+  "razao_social": "STUDIO VAREJO LTDA",
+  "id_banco": 8,
   "posicao_windows": 3,
-  "status": "inactive",
-  "logged_in_at": "2026-10-08T12:54:37.324564+00:00",
-  "last_verified_at": "2026-10-08T12:54:37.324564+00:00",
-  "last_used_at": "2026-10-08T12:54:38.716Z",
-  "error_message": "Renovação forçada via API",
+  "status": "active",
+  "logged_in_at": "2026-10-09T16:36:09.698565+00:00",
+  "last_verified_at": "2026-10-13T11:53:18.015Z",
+  "last_used_at": "2026-10-10T00:30:35.768Z",
+  "error_message": "Certificado lotado no eCAC (93003) — detectado em: captura manual pelo painel",
   "cookies": [
     {
       "nome": "ECAC_NONCE_GOVBR",
-      "valor": "dX3hlRbpKK6E/tHAayTwPZ76y05shTabfuT4sRZ3ROpcvI0lFlA9MQ076OYjUgou78K4JxRcBEBQAi/p4Mq99UQLITTaeux6dSOd8Z2nUEWXyqGJi+rkPDE4iQOBwyDhkRdnEbIsWzmHh9yXjWi+X44hLs7XtRlaXsrTqDAoQOcf9hfhhP8UnCvqVK0f3mQ2PZzVdXSbieq5Ikgm94Csbw==",
+      "valor": "dX3hlRbpKK6E/tHAayTwPYW+D1R0J8r+zJ+kMQx/LcQ49kAdO55/uuLFgRilrGVOAu+ecd8EkB+MPzrVXpm5Uq0Bew+sFJRcHxxPzf4+p6jJBFLai6epMF+fui1R+J7f7POPJJd8TGoUgMkEV1L7WUtho0S/x5jMfCxyEKEhIoPHhk8qlfgLlOsz3/7nwQV+axV/d9HytnY/yo8JqR9Fzg==",
       "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/autenticacao/login/govbrsso",
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2026-10-08T13:00:01.964161+00:00"
+      "expira": "2026-10-09T16:45:52.852831+00:00"
     },
     {
       "nome": "TS01fe94e8",
-      "valor": "019e1ebfdeeb4fc78fb5b8e3117d298f98ff74622070fdd9df3dacc7f4f6d920660e5aa05bda0349a6d0689b082df6be5398ac004a92a359e364e1a15967b6da03d5b01ad12abb9a01961b6d935d87dc655f1ef2e8",
+      "valor": "019e1ebfde49bb4798a754d21c92aa24a38021517edfe31baa89f71271d137aa7a718a6afad7c491cc503af082896d4391b806ae2b679a93f1f2f8732943908689c1814ccc74f0e0234ab2f45c8b498920d1bbe673",
       "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/autenticacao/login/govbrsso",
       "http_only": false,
@@ -30,37 +35,27 @@
     },
     {
       "nome": "ASP.NET_SessionId",
-      "valor": "b5t1ztdo5ddchaa2xw43crd5",
+      "valor": "d4q1yqajf2o0nxe4sgkmmqwe",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "TS014d0691",
-      "valor": "019e1ebfde738cc9d7128c05798d1940d2fdfa84b770fdd9df3dacc7f4f6d920660e5aa05bda0349a6d0689b082df6be5398ac004afe998fccf8d5a86e423f9630444e0721",
-      "dominio": "cav.receita.fazenda.gov.br",
-      "path": "/",
-      "http_only": false,
       "secure": false,
       "samesite": "Lax",
       "expira": null
     },
     {
       "nome": "__cf_bm",
-      "valor": "PHrLFeYPPFZV47E0hbawa9DVYkn8ELfN.G_wTkUBGuA-1791463774.4224422-1.0.1.1-6op9GDzeschvzxD65yXtSxY3OSDRmHG65pdVQoLwNRJN0O4QqjMpaR5dUfwhB.w4g6QvlaIcUVuJic3qOXPNq82NZsKd3svwe_JSDCIDzt7Ztjh90JnmjFeMWgLaYZys",
+      "valor": "mGq3nVtKnoWCORm5sTYQEa94NiGHC069XMAhQXZzL44-1791563310.7434235-1.0.1.1-htDRINqcHVv9M3ucaW5PpePdcDqfLJ1YykOErmY3sjPhPAFX41IsaHedncHWTwGda3MqIdq.HL3nxk0Hj9jDr_4I6sD5SS1hyey_Qa2TUCLufyztEFkKcqRqmRwyOqpU",
       "dominio": ".hcaptcha.com",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "None",
-      "expira": "2026-10-08T13:19:34.449269+00:00"
+      "expira": "2026-10-09T16:58:30.781961+00:00"
     },
     {
       "nome": "BIGipServer~WEBREC~POOL_RECEITA_443",
-      "valor": "rd1o00000000000000000000ffffa194e71eo443",
+      "valor": "rd1o00000000000000000000ffffa194e71fo443",
       "dominio": "www.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
@@ -70,7 +65,7 @@
     },
     {
       "nome": "Session_Gov_Br_Prod",
-      "valor": "7lNixgw4LQcPkQ7IhqRMrWuZSQRawX39wLr7xdtS.scp-bb97f88cd-zj5kn",
+      "valor": "YSyjLToiVuuOKhOgVmamOl0ER8aqPmu1eCaRz1V8.scp-bb97f88cd-wr86k",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
@@ -80,7 +75,7 @@
     },
     {
       "nome": "INGRESSCOOKIE",
-      "valor": "29f6e5b94c114cb3",
+      "valor": "fc788b3b7377c4ac",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
@@ -90,7 +85,7 @@
     },
     {
       "nome": "TS0197b850",
-      "valor": "0160f969520a4ca76ca4d3ffdcf46f161a0ba7d65e2945b92c334420134bc0b578b9cd8fbfc3c706918e6cdb950731193e9493cddb",
+      "valor": "0160f969524b74a161137d7e01e6cca6af45d2769605b3109961bf24e385563d172f2971729bf6a671a03ff07ad9b7eed59ceeec0c",
       "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
@@ -100,18 +95,8 @@
     },
     {
       "nome": "TS0185eea4",
-      "valor": "0160f969520a4ca76ca4d3ffdcf46f161a0ba7d65e2945b92c334420134bc0b578b9cd8fbfc3c706918e6cdb950731193e9493cddb",
+      "valor": "0160f969524b74a161137d7e01e6cca6af45d2769605b3109961bf24e385563d172f2971729bf6a671a03ff07ad9b7eed59ceeec0c",
       "dominio": ".sso.acesso.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
-      "nome": "TS4666e2e5027",
-      "valor": "0877702dbcab20004cbaff44bd2e834e6a55ef7bce49a87b9df2d2ad33e42ce7fd846faf6081af9a08642a5bc8113000ef03d5abc5821ad97526fcc889a8dbfac67e189d0360161cd5c9604a2dc4b34f125673cc31baa3436112c6eea0fc57c6",
-      "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
@@ -126,31 +111,31 @@
       "http_only": false,
       "secure": false,
       "samesite": "Lax",
-      "expira": "2027-11-12T12:53:17.939130+00:00"
+      "expira": "2027-11-13T16:35:54.725834+00:00"
     },
     {
       "nome": "GovbrUid_CDjvWrqyjOTiZArd",
-      "valor": "eyJraWQiOiJkZXZpY2VDcnlwdG9ncmFwaHkiLCJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..XZc5XnhbPMFwgzQh.U4rHHchW1VxULbFAnaCTA43-ktAqdYEyWQoIS5hKuAoKzlLbOShVuX5SGFRi1A7pSIin1Bw7yUTLrmTSEOG17Ci2EHZGvZG249NF0wsm4FZc9RhF9jro37fKKe_RXQ5wVvM5YZNmG-Wi1oPwdkoLVKCLfobwUYY.FIdkARLItOA1w6hP4to5DA",
+      "valor": "eyJraWQiOiJkZXZpY2VDcnlwdG9ncmFwaHkiLCJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..hz6nDApsDNrEpfqZ.slm7WbLqQ0-wFziqOIaAJHt9VBjHh6pV0iZUhiJSfxF0wVxipQaiWicYnjODkmj3xWjk8pEkBjesJOw_brR27DqcjeINqfPazrF-myI8Rv3XoLMwycVmSl0t_3UT4O9LqFfRMBScYLkhq8gOwjmr2RJ3BOsPKh8.LKpBpNGlqQm0SrJR6-U99Q",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-12T12:53:30.795996+00:00"
+      "expira": "2027-11-13T16:36:02.322863+00:00"
     },
     {
       "nome": "Govbrid",
-      "valor": "fc028ff9-66eb-4def-9b69-fafa081a8357",
+      "valor": "26f0e499-f2fb-45e5-8b32-df6f01bf3e04",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-12T12:53:30.796359+00:00"
+      "expira": "2027-11-13T16:36:02.323195+00:00"
     },
     {
-      "nome": "TS00000000076",
-      "valor": "0877702dbcab2800b08564c769d451f613ef389a6fda466d3d143f8cb0565ba7d3d04973a2c0c80fba148653f0f8c2410887b2f03e09d000bdb550bb525d3fb359c23d74eee9f3fab032885a90ada9b9ae00ab414401eeb1478b7f968766d4b5bb5fb92aab330b5a04f1938f5a1a3dcc7370bfe0d1692bc38f6f9dedf7b3cc6d41abc57c6ea8ac2d0e9125eb1887cfe7ff51b052dfc65a9a2acbee9ea06471f3fb24136d3a5d308172e98bff5365dc12d9ed9e372e69cd9c10d249d2d5b2b8bbac20285d8deae79988e3f0371dd841b4444a6c22a92eb70c0978efdf4462420a40e228b97401e173448d61a22ffe84548f61556f5c07bb6a08d989f380b2a1ca19c7d8651a6bbf23",
+      "nome": "TS4666e2e5027",
+      "valor": "0877702dbcab2000805429a9862669b2c16fd391fa8c4f7bc84bdb99a0096cc50658ea221db589540806e2a9e4113000d4e92b1efcf02eb2e55e3d35ed77c3b46b30068c3ee16a193c0fd858b3ebe08b036d79cc46ece810bff4d68e0751dcd3",
       "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
@@ -159,9 +144,9 @@
       "expira": null
     },
     {
-      "nome": "TSPD_101_DID",
-      "valor": "0877702dbcab2800b08564c769d451f613ef389a6fda466d3d143f8cb0565ba7d3d04973a2c0c80fba148653f0f8c2410887b2f03e06380099d64201b5c1af92bd03a43352e1f76160b861942448ac9a6ba68e4eb634f9e0f17cd6d2d3dccded9a3b35e92c49ae4ea23d0eeb76faed2a",
-      "dominio": "sso.acesso.gov.br",
+      "nome": "assinadoc_cert_type",
+      "valor": "A1",
+      "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
@@ -169,9 +154,19 @@
       "expira": null
     },
     {
-      "nome": "TSPD_101_RF",
-      "valor": "0877702dbcab2000c98d041da7b2e54ba2d281a065886671afa7dcdf86200bfe8ebe37f2325b0a5c08468ee9bf1c3000bd41ecd13ee6f701a363548ede907ac8ecbc0b826b2702d06df013f7d4f0f2a992f5fd7b7131d7029174862c48357f70",
-      "dominio": "sso.acesso.gov.br",
+      "nome": "COOKIECAV",
+      "valor": "1de2093a3ed30fbe3bb0ebcbc70204090a1b688bfc60dddeb190f486908d5171abd12f6eea2b033d3c1799b61c4aca274acdb6b1cde20d003016282b4824c609",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": true,
+      "secure": true,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "ecacrlmp",
+      "valor": "EAQAym0Aet4Ap4eWvPs0TQH8K9mBnguZwePGSkazPYU=",
+      "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
@@ -179,9 +174,29 @@
       "expira": null
     },
     {
-      "nome": "TS89d13a98027",
-      "valor": "0877702dbcab2000afea387b6a2c31e4a0f6d2c444947ebe3897dbb07ab97a47324b6d8f564250a008a345a38c11300012e4cd2e1eb2545d5c8c53452aa614d3d22e418f27d5ad4e0bd45bc4fc0f9a2724ae3c1e23cb8b1a4c6fc5c812cb0ffe",
-      "dominio": "sso.acesso.gov.br",
+      "nome": "TS014d0691",
+      "valor": "019e1ebfde3ef1bd3b0ed46b1ba971382e8a0c061899313b124466ab66823c80fe820fc928e6dca3da284fe890711246be5154a9db4e7401c39263deafd96fea053eccc0abccc12e3956345e0ecf8d92a237978055",
+      "dominio": "cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "TS0188162d",
+      "valor": "019e1ebfde7c17db93f42a44eb83885fd994a7d307dfe31baa89f71271d137aa7a718a6afad7c491cc503af082896d4391b806ae2b452e19b8a11d0973534e01964411c15d187420bfbd5e2f9f885cf0ea60aec9e25eaf9a7425c57a8fc46423fe041da239",
+      "dominio": ".cav.receita.fazenda.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": "Lax",
+      "expira": null
+    },
+    {
+      "nome": "xbcmdjfi1ns",
+      "valor": "1",
+      "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
@@ -190,7 +205,7 @@
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000dc8d50368001ebc2253c41107849882676f7ebe498a48709b732e362298380440856140ec7113000a03fc6d7365eac285390a4bc486bfca5526ffd96fe593b83c446d9acb40a834083255c0fae03e892e64a35e5b521228b",
+      "valor": "082670627aab20000620d521c2063599d9a743978f335db5dca79ea50cadc318b00633d813fdb94f087e27df63113000a4aad7f256aa5e030e890852b45569f690e1cf6c7725c9c06371fe48607a6152c730ff71bd9d8c6645449765f8ce61ec",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -199,6 +214,16 @@
       "expira": null
     }
   ],
-  "total_cookies": 19,
-  "created_at": "2026-09-01T17:49:34.274470+00:00"
+  "total_cookies": 20,
+  "created_at": "2026-09-01T17:49:34.274470+00:00",
+  "titular_cnpj": "44189727000134",
+  "titular_nome": "STUDIO VAREJO LTDA",
+  "indisponivel": {
+    "motivo": "certificado_lotado",
+    "codigo_ecac": "93003",
+    "mensagem": "certificado lotado: número máximo de dispositivos conectados (eCAC código 93003). Alguém precisa clicar em 'Sair com Segurança' em outro dispositivo, ou tente mais tarde.",
+    "desde": "2026-10-09T18:22:37.732633+00:00",
+    "origem": "captura manual pelo painel"
+  },
+  "last_keepalive_at": "2026-10-13T11:53:18.015Z"
 }

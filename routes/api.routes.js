@@ -10,10 +10,14 @@ const {
   obterLogs,
   obterLogJob,
 } = require("../controllers/login_ecac.controller");
+const { handshake, protocolo } = require("../controllers/handshake.controller");
 
 const router = Router();
 
 router.use(authMiddleware);
+
+router.post("/handshake",          handshake);
+router.get("/handshake/protocolo", protocolo);
 
 router.get("/sessions",          listarSessions);
 router.get("/sessions/ativa",    obterSessionAtiva);

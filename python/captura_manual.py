@@ -20,6 +20,7 @@ Uso:
 import argparse
 import json
 import logging
+import re
 import sys
 import time
 import urllib.request
@@ -28,6 +29,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
+
+import chrome_perfis
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
@@ -100,17 +103,165 @@ def login_concluido(url: str | None) -> bool:
         partes.path.lower().startswith(PREFIXO_ECAC)
 
 
-def url_atual_chrome() -> str | None:
-    """URL da primeira aba http(s) do Chrome aberto com a porta de debug."""
+def _abas_chrome() -> list[dict] | None:
+    """Abas http(s) do Chrome aberto com a porta de debug (None = Chrome fora do ar)."""
     try:
         with urllib.request.urlopen(f"{CDP_URL}/json", timeout=3) as r:
             abas = json.loads(r.read())
     except Exception:
         return None
-    for aba in abas:
-        if aba.get("type") == "page" and aba.get("url", "").startswith("http"):
-            return aba["url"]
+    return [a for a in abas if a.get("type") == "page" and a.get("url", "").startswith("http")]
+
+
+def url_atual_chrome() -> str | None:
+    """URL da primeira aba http(s) do Chrome aberto com a porta de debug."""
+    abas = _abas_chrome()
+    return abas[0]["url"] if abas else None
+
+
+def _texto_aba(ws_url: str) -> str:
+    import websocket
+    ws = websocket.create_connection(ws_url, timeout=5)
+    try:
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+            "expression": "document.body ? document.body.innerText : ''",
+            "returnByValue": True,
+        }}))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg.get("id") == 1:
+                return msg.get("result", {}).get("result", {}).get("value") or ""
+    finally:
+        ws.close()
+
+
+def texto_paginas_chrome() -> str:
+    """Texto visível de todas as abas http(s) do Chrome (vazio se não der para ler)."""
+    textos = []
+    for aba in _abas_chrome() or []:
+        if aba.get("webSocketDebuggerUrl"):
+            try:
+                textos.append(_texto_aba(aba["webSocketDebuggerUrl"]))
+            except Exception:
+                pass
+    return "\n".join(textos)
+
+
+# Cabeçalho do portal: "Titular (Acesso GOV.BR por Certificado): 36.480.461/0001-56 - SPACEW ..."
+RE_TITULAR = re.compile(r"Titular[^:\n]*:\s*(\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})\s*-\s*([^\n]+)")
+
+
+class CertificadoErrado(RuntimeError):
+    pass
+
+
+def so_digitos(valor) -> str:
+    return re.sub(r"\D", "", str(valor or ""))
+
+
+def formatar_cnpj(cnpj) -> str:
+    c = so_digitos(cnpj)
+    return f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}" if len(c) == 14 else str(cnpj)
+
+
+def titular_chrome() -> tuple[str, str] | None:
+    """(cnpj, razão social) do titular logado no portal aberto no Chrome, ou None."""
+    m = RE_TITULAR.search(texto_paginas_chrome())
+    if not m:
+        return None
+    nome = re.split(r"\s+(?:Responsável|Procurador)", m.group(2))[0].strip()
+    return so_digitos(m.group(1)), nome
+
+
+def ler_session(session_id: int) -> dict:
+    path = SESSIONS_DIR / f"{session_id}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def session_por_cnpj(cnpj: str) -> int | None:
+    for path in SESSIONS_DIR.glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if so_digitos(data.get("cnpj")) == cnpj:
+            return data.get("id")
     return None
+
+
+def salvar_conferido(session_id: int, cookies: list[dict], tentativas: int = 6) -> tuple[str, str] | None:
+    """Confere no portal se o certificado logado é o da session antes de salvar.
+
+    Certificado errado → os cookies vão para a session do certificado que de fato
+    logou (se cadastrado) e levanta CertificadoErrado. Retorna o titular conferido."""
+    esperado = so_digitos(ler_session(session_id).get("cnpj"))
+
+    titular = None
+    for _ in range(tentativas):
+        titular = titular_chrome()
+        if titular:
+            break
+        time.sleep(2)
+
+    if not esperado:
+        logger.warning(f"[CONFERE] Session {session_id} sem CNPJ cadastrado — salvando sem conferir o titular")
+        salvar_session(session_id, cookies, titular)
+        return titular
+    if not titular:
+        raise RuntimeError("não foi possível confirmar no portal qual certificado entrou "
+                           "(titular não encontrado na página) — nada foi salvo")
+
+    cnpj, nome = titular
+    logger.info(f"[CONFERE] Titular logado: {formatar_cnpj(cnpj)} - {nome}")
+    if cnpj != esperado:
+        msg = (f"CERTIFICADO ERRADO: entrou como {nome} ({formatar_cnpj(cnpj)}), "
+               f"esperado {ler_session(session_id).get('razao_social') or ''} ({formatar_cnpj(esperado)})")
+        dona = session_por_cnpj(cnpj)
+        if dona is not None and dona != session_id:
+            salvar_session(dona, cookies, titular)
+            msg += f" — os cookies foram salvos na session {dona}, que é desse certificado"
+        raise CertificadoErrado(msg)
+
+    salvar_session(session_id, cookies, titular)
+    return titular
+
+
+MSG_LOTADO = ("certificado lotado: número máximo de dispositivos conectados (eCAC código 93003). "
+              "Alguém precisa clicar em 'Sair com Segurança' em outro dispositivo, ou tente mais tarde.")
+
+
+def marcar_lotado(session_id: int, origem: str):
+    """Grava na session que o certificado está lotado no eCAC (93003). A API responde
+    'indisponível' aos clientes até um login dar certo ou alguém liberar (POST /renovar).
+    Status e cookies atuais não são alterados."""
+    path = SESSIONS_DIR / f"{session_id}.json"
+    data = ler_session(session_id)
+    if not data:
+        return
+    agora = agora_iso()
+    data["indisponivel"] = {
+        "motivo":      "certificado_lotado",
+        "codigo_ecac": "93003",
+        "mensagem":    MSG_LOTADO,
+        "desde":       agora,
+        "origem":      origem,
+    }
+    data["error_message"]    = f"Certificado lotado no eCAC (93003) — detectado em: {origem}"
+    data["last_verified_at"] = agora
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    logger.warning(f"[SESSION] Session {session_id} marcada como INDISPONÍVEL (lotada) | origem: {origem}")
+
+
+def certificado_lotado(texto: str | None = None, url: str | None = None) -> bool:
+    """eCAC código 93003: limite de dispositivos conectados ao certificado atingido.
+    A página de erro fica em /autenticacao/Error/Erro/93003."""
+    if "/erro/93003" in (url or "").lower():
+        return True
+    t = (texto or "").lower()
+    return "máximo de dispositivos" in t or bool(re.search(r"c[óo]digo:\s*93003", t))
 
 
 def cookie_header(cookies: list[dict] | None) -> str:
@@ -130,41 +281,37 @@ def encontrar_chrome() -> str | None:
     return None
 
 
-def abrir_chrome():
-    import subprocess, shutil, os
+def usar_session(session_id: int):
+    """Aponta as funções de CDP deste módulo para o Chrome do certificado (porta/perfil próprios)."""
+    global CDP_PORT, CDP_URL, CHROME_USER_DATA_DIR
+    CDP_PORT             = chrome_perfis.porta(session_id)
+    CDP_URL              = chrome_perfis.cdp_url(session_id)
+    CHROME_USER_DATA_DIR = chrome_perfis.perfil(session_id)
 
+
+def abrir_chrome(session_id: int):
+    """Abre o Chrome do certificado na página de login. Fecha só o Chrome DESTE
+    certificado (os dos outros continuam abertos) e começa com o perfil limpo."""
+    import subprocess, shutil
+
+    usar_session(session_id)
     chrome = encontrar_chrome()
     if not chrome:
         logger.warning("[CHROME] Executável não encontrado — abra o Chrome manualmente.")
         return
 
-    # Limpa perfil dedicado para sessão limpa
+    fechados = chrome_perfis.fechar(session_id)
+    if fechados:
+        logger.info(f"[CHROME] Chrome anterior da session {session_id} fechado ({fechados} processo(s))")
+        time.sleep(2)
+
     perfil = Path(CHROME_USER_DATA_DIR)
     if perfil.exists():
         shutil.rmtree(perfil, ignore_errors=True)
         logger.info(f"[CHROME] Perfil limpo: {perfil}")
 
-    # Fecha instâncias anteriores
-    import subprocess
-    for proc in ("chrome.exe", "chromium.exe"):
-        subprocess.run(f"taskkill /F /IM {proc}", shell=True, capture_output=True)
-    subprocess.run("pkill -f 'Google Chrome'", shell=True, capture_output=True)
-    subprocess.run("pkill -f chromium", shell=True, capture_output=True)
-    time.sleep(2)
-
-    flags = [
-        f"--remote-debugging-port={CDP_PORT}",
-        f"--user-data-dir={CHROME_USER_DATA_DIR}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
-        "--disable-popup-blocking",
-        "--start-maximized",
-        "--remote-allow-origins=*",
-    ]
-
-    logger.info(f"[CHROME] Abrindo: {chrome}")
-    subprocess.Popen([chrome, URL_LOGIN, *flags],
+    logger.info(f"[CHROME] Abrindo Chrome da session {session_id} | porta {CDP_PORT}")
+    subprocess.Popen([chrome, URL_LOGIN, *chrome_perfis.flags(session_id)],
                      stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     time.sleep(3)
@@ -202,8 +349,9 @@ def extrair_cookies() -> list[dict]:
     return cookies_raw
 
 
-def salvar_session(session_id: int, cookies: list[dict]):
-    """Salva os cookies no arquivo de session e marca como active."""
+def salvar_session(session_id: int, cookies: list[dict], titular: tuple[str, str] | None = None):
+    """Salva os cookies no arquivo de session e marca como active.
+    Prefira salvar_conferido(), que confere o certificado antes."""
     path = SESSIONS_DIR / f"{session_id}.json"
 
     if path.exists():
@@ -225,6 +373,9 @@ def salvar_session(session_id: int, cookies: list[dict]):
         "error_message":    None,
         "cookies":          cookies,
         "total_cookies":    len(cookies),
+        "titular_cnpj":     titular[0] if titular else None,
+        "titular_nome":     titular[1] if titular else None,
+        "indisponivel":     None,   # login deu certo = certificado liberado
     })
 
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -257,11 +408,13 @@ def main():
     print("=" * 55)
 
     # 1. Abre o Chrome (opcional)
+    usar_session(session_id)
     if not args.sem_chrome:
         print("\n[1] Abrindo Chrome na página de login do eCAC...")
-        abrir_chrome()
+        abrir_chrome(session_id)
     else:
-        print("\n[1] Modo --sem-chrome: Chrome não foi aberto pelo script.")
+        print(f"\n[1] Modo --sem-chrome: abra o Chrome com --remote-debugging-port={CDP_PORT} "
+              f"--user-data-dir={CHROME_USER_DATA_DIR}")
 
     # 2. Aguarda login manual — detecta sozinho a chegada em /ecac
     import threading
@@ -277,6 +430,11 @@ def main():
 
     while not enter.is_set():
         url = url_atual_chrome()
+        if certificado_lotado(url=url):
+            marcar_lotado(session_id, "captura_manual.py")
+            print(f"\n[LOTADO] {MSG_LOTADO}")
+            print("A session foi marcada como indisponível: a API avisa os clientes para usar outro certificado.")
+            sys.exit(2)
         if login_concluido(url):
             logger.info(f"[LOGIN] Portal eCAC detectado: {url}")
             break
@@ -291,15 +449,19 @@ def main():
     except Exception as e:
         logger.error(f"[ERRO] Falha ao capturar cookies: {e}")
         print(f"\n[ERRO] {e}")
-        print("Verifique se o Chrome está aberto com --remote-debugging-port=9222")
+        print(f"Verifique se o Chrome está aberto com --remote-debugging-port={CDP_PORT}")
         sys.exit(1)
 
     if not cookies:
         print("\n[ERRO] Nenhum cookie capturado. Verifique se o login foi concluído.")
         sys.exit(1)
 
-    # 5. Salva session
-    salvar_session(session_id, cookies)
+    # 5. Confere o certificado e salva
+    try:
+        salvar_conferido(session_id, cookies)
+    except Exception as e:
+        print(f"\n[ERRO] {e}")
+        sys.exit(1)
 
     print()
     print("=" * 55)

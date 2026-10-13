@@ -33,11 +33,11 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 import captura_manual as captura
+import chrome_perfis
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
 SESSIONS_DIR      = captura.SESSIONS_DIR
-CDP_URL           = captura.CDP_URL
 ATUALIZAR_MS      = 5_000   # recarrega os JSONs a cada 5s
 EM_USO_MINUTOS    = 30      # last_used_at mais recente que isso = "em uso"
 NOME_TAREFA_WATCHDOG = "Session Watchdog"   # tarefa agendada que renova sessions
@@ -196,8 +196,10 @@ class LinhaSession:
         self.lbl_id.configure(text=str(data.get("id")))
         self.lbl_nome.configure(text=data.get("nome") or "—")
         self.lbl_pos.configure(text=str(data.get("posicao_windows", "—")))
-        self.lbl_status.configure(text="● Ativa" if ativa else "● Inativa",
-                                  text_color=COR_ATIVA if ativa else COR_INATIVA)
+        lotada = bool(data.get("indisponivel")) and not ativa
+        self.lbl_status.configure(
+            text="● Ativa" if ativa else "● Lotada" if lotada else "● Inativa",
+            text_color=COR_ATIVA if ativa else COR_EM_USO if lotada else COR_INATIVA)
         self.lbl_login.configure(text=formatar_data(data.get("logged_in_at")))
         self.lbl_uso.configure(text=formatar_data(data.get("last_used_at")))
 
@@ -355,8 +357,11 @@ class Painel(ctk.CTk):
         if not messagebox.askokcancel(
             "Capturar sessão",
             f"Abrir o Chrome para logar com o certificado:\n\n"
-            f"  {nome}  (posição {data.get('posicao_windows')} na lista do Windows)\n\n"
-            f"ATENÇÃO: isso fecha qualquer Chrome aberto.\n\n"
+            f"  {data.get('razao_social') or nome}\n"
+            f"  CNPJ {captura.formatar_cnpj(data.get('cnpj')) if data.get('cnpj') else '(não cadastrado)'}\n\n"
+            f"O titular é conferido ao chegar no portal: outro certificado NÃO é salvo nesta sessão.\n\n"
+            f"Abre o Chrome deste certificado (porta {chrome_perfis.porta(data.get('id'))}). "
+            f"Os Chromes dos outros certificados continuam abertos.\n\n"
             f"Quando o Chrome chegar no portal (/ecac) o painel salva a sessão sozinho.",
         ):
             return
@@ -367,13 +372,13 @@ class Painel(ctk.CTk):
         self.status(f"Abrindo Chrome para {nome}...")
 
         def abrir():
-            captura.abrir_chrome()
+            captura.abrir_chrome(data.get("id"))
             # Só libera o login quando a porta de debug responde de fato
             for _ in range(30):
                 if captura.url_atual_chrome() is not None:
                     return
                 time.sleep(1)
-            raise RuntimeError("o Chrome não respondeu na porta 9222 em 30s")
+            raise RuntimeError(f"o Chrome não respondeu na porta {captura.CDP_PORT} em 30s")
 
         def pronto(_, err):
             self.abrindo = False
@@ -406,6 +411,9 @@ class Painel(ctk.CTk):
                 falhas = 0 if url else falhas + 1
                 if token != self._vigia or self.capturando:
                     continue
+                if captura.certificado_lotado(url=url):
+                    self.after(0, lambda: self._lotado(session_id))
+                    return
                 if captura.login_concluido(url):
                     # Chegou em /ecac = login feito e cookies prontos
                     self.after(0, lambda: self._auto_capturar(session_id, url))
@@ -422,6 +430,25 @@ class Painel(ctk.CTk):
             return
         self.status(f"Portal eCAC detectado ({url}) — salvando a sessão...")
         self._capturar(linha.data, espera_s=captura.ESPERA_POS_LOGIN_S)
+
+    def _lotado(self, session_id):
+        if self.login_em_andamento != session_id:
+            return
+        nome = (self.linhas[session_id].data.get("nome") if session_id in self.linhas else session_id)
+        captura.marcar_lotado(session_id, "captura manual pelo painel")
+        self._vigia += 1
+        self.login_em_andamento = None
+        self.atualizar()
+        self.status(f"✗ '{nome}' está LOTADO (eCAC 93003) — marcado como indisponível; "
+                    f"a API avisa os clientes para usar outro certificado até a liberação.")
+        messagebox.showwarning(
+            "Certificado lotado",
+            f"O eCAC recusou o login de '{nome}': limite de dispositivos conectados (código 93003).\n\n"
+            f"A sessão foi marcada como INDISPONÍVEL. Quem pedir esse certificado pela API "
+            f"recebe o aviso para usar outro até a liberação.\n\n"
+            f"Para liberar: depois que alguém clicar em 'Sair com Segurança' em outro dispositivo, "
+            f"faça a captura de novo — um login com sucesso libera o certificado.",
+        )
 
     def _chrome_fechou(self):
         self.login_em_andamento = None
@@ -440,7 +467,7 @@ class Painel(ctk.CTk):
         url = captura.url_atual_chrome()
         if url is None:
             messagebox.showerror("Concluir captura",
-                                 "Não encontrei o Chrome na porta 9222. "
+                                 f"Não encontrei o Chrome na porta {captura.CDP_PORT}. "
                                  "Ele foi fechado? Cancele e inicie o login de novo.")
             return
         if not captura.login_concluido(url):
@@ -463,7 +490,7 @@ class Painel(ctk.CTk):
             cookies = captura.extrair_cookies()
             if not cookies:
                 raise RuntimeError("Nenhum cookie capturado — o login foi concluído?")
-            captura.salvar_session(session_id, cookies)
+            captura.salvar_conferido(session_id, cookies)
             return len(cookies)
 
         def pronto(total, err):

@@ -66,6 +66,7 @@ Sem o header, ou com o secret errado, a API responde **401** num formato que nã
 | **2** | Pedido do cookie | `conversa_id`, `certificado`: id da sessão, `profile_key`, CNPJ (com ou sem pontuação), empresa ou nome. Ex.: `3`, `"varejo"`, `"44.189.727/0001-34"` (tabela na seção 3.1) | Logo após o 1.1, ou para tentar de novo após um 9.x |
 | **3** | Acompanhar a descoberta | `conversa_id` | Enquanto receber 3.x, a cada `proximo.aguardar_s` segundos |
 | **4** | Encerramento | `conversa_id` | Ao terminar: confirma o recebimento do cookie (ou desiste) |
+| **5** | Sessão expirada no portal | `conversa_id`, `certificado`, `motivo` (`DCTFWEB_SEM_SESSAO`, `ECAC_LOGIN`, `SESSAO_CAIU` ou `CAIXA_POSTAL`), `logged_in_at` (do 2.1 cujo cookie morreu), `detalhe` (opcional) | Sempre que um cookie entregue parar de funcionar no portal. O servidor encerra a sessão velha no eCAC ("Sair com Segurança", libera a vaga do certificado) e inicia um login novo |
 
 ### 3.1 Certificados
 
@@ -99,11 +100,12 @@ Sem o header, ou com o secret errado, a API responde **401** num formato que nã
 | **3.5** | CAPTURANDO_COOKIES | 202 | 1 | Idem. O cookie sai na próxima consulta |
 | **3.6** | LOGIN_AUTOMATICO | 202 | 1 | Idem. Das 19h às 9h não há operador: o servidor loga sozinho (standalone) |
 | **4.1** | CONVERSA_ENCERRADA | 200 | 1 | Fim |
+| **5.1** | SESSAO_EXPIRADA_REGISTRADA | 202 | 1 | Login informado invalidado, login novo iniciado: siga com o passo 3 até o 2.1. Ao passo 5 o servidor também pode responder **2.1** direto (já havia login mais novo), **9.5** (lotado) ou **9.6** (login falhou) |
 | 9.1 | REQUISICAO_INVALIDA | 400 | 0 | Bug no robô: falta `id`, `conversa_id` ou `certificado` |
 | 9.2 | CONVERSA_INVALIDA | 404 | 0 | Conversa expirou ou o servidor reiniciou: recomeçar do passo 1 |
 | 9.3 | PASSO_FORA_DE_ORDEM | 409 | 0 | Enviar o `proximo.id` indicado |
 | 9.4 | CERTIFICADO_NAO_ENCONTRADO | 404 | 0 | O certificado pedido não existe: corrigir o nome ou id |
-| 9.5 | CERTIFICADO_LOTADO | 503 | 1 | **Certificado indisponível** (eCAC 93003, limite de dispositivos): **use outro certificado** até a liberação (`dados.use_outro_certificado: true`). O mesmo certificado só volta a ser tentado após `dados.tentar_novamente_em_s` (também no header `Retry-After`) |
+| 9.5 | CERTIFICADO_LOTADO | 503 | 1 | **Certificado lotado** (eCAC 93003, limite de dispositivos): **pule este certificado e siga para o próximo** (`dados.pular_certificado: true`). Ele só volta a ser tentado após `dados.tentar_novamente_em_s` (também no header `Retry-After`); antes disso o servidor responde 9.5 na hora, sem abrir login |
 | 9.6 | LOGIN_FALHOU | 503 | 1 | O login manual não concluiu (`mensagem` traz o motivo). Pode tentar de novo com o passo 2 |
 
 > Regra simples: **`id` da resposta = 3 → continue consultando; 2 → recebeu o cookie; 9 → erro.**
@@ -123,8 +125,16 @@ Sem sessão (login manual)
   → {id:3}                      ← 2.1 COOKIE_ENTREGUE
   → {id:4}                      ← 4.1
 
-Certificado lotado
-  → {id:1} … → {id:3}           ← 9.5 CERTIFICADO_LOTADO (tentar_novamente_em_s: 300)
+Certificado lotado → pular
+  → {id:1} … → {id:3}           ← 9.5 CERTIFICADO_LOTADO (pular_certificado: true, tentar_novamente_em_s: 1800)
+  → {id:2, certificado:"outro"} ← 2.1 / 3.1 …   (segue o lote com outro certificado)
+
+Cookie morreu no portal (ex.: DCTFWeb recusou)
+  → {id:5, certificado:3, motivo:"DCTFWEB_SEM_SESSAO", logged_in_at:"<do 2.1>"}
+                                ← 5.1 SESSAO_EXPIRADA_REGISTRADA   (ou 2.1 direto, se já havia login mais novo)
+  → {id:3}  (a cada 5 s)        ← 3.x …
+  → {id:3}                      ← 2.1 COOKIE_ENTREGUE   (logged_in_at SEMPRE mais novo que o informado)
+                                   ou 9.5 → pular o certificado
   → {id:4}                      ← 4.1
 ```
 
@@ -136,10 +146,10 @@ Certificado lotado
 4. **Tempo total:** um login pode levar **até 15 min**. Das 9h às 19h depende do operador (3.3/3.4); das 19h às 9h o servidor tenta sozinho várias vezes (3.6). Defina um limite total de ~17 min; ao estourar, desista e envie o passo 4. `dados.modo` diz qual modo está rodando (`manual` ou `automatico`).
 5. **Sempre termine com o passo 4**, inclusive em erro. Se não enviar, a conversa expira sozinha após 30 min sem mensagens.
 6. **Timeout HTTP de ~30 s por request:** toda resposta do handshake é imediata, o servidor não segura a conexão.
-7. **9.5 (indisponível):** troque de certificado: envie o passo 2 com **outro** certificado (na mesma conversa). O lotado pode ter sido detectado numa captura manual pelo painel, não só no seu pedido. Até `tentar_novamente_em_s` (30 min) o servidor responde 9.5 de imediato para esse certificado. Depois disso, o próximo pedido tenta logar de novo: se tiver liberado, volta a funcionar.
-8. **9.2 no meio de uma descoberta** (servidor reiniciou): abra uma conversa nova. O login em andamento não se perde; se terminar, o cookie fica pronto.
+7. **9.5 (lotado): pule o certificado.** Deixe os itens dele para depois e siga o lote com os outros certificados (passo 2 com **outro** certificado, na mesma conversa). Vale também quando o 9.5 vem em resposta ao passo 5. O lotado pode ter sido detectado numa captura manual pelo painel, não só no seu pedido. Até `tentar_novamente_em_s` (30 min) o servidor responde 9.5 de imediato para esse certificado; depois disso o próximo pedido tenta logar de novo e, se tiver liberado, volta ao normal.8. **9.2 no meio de uma descoberta** (servidor reiniciou): abra uma conversa nova. O login em andamento não se perde; se terminar, o cookie fica pronto.
 9. **Vários robôs** podem pedir o mesmo certificado ao mesmo tempo: compartilham o mesmo login manual e recebem o mesmo cookie.
 10. **Não grave os valores dos cookies em log.**
+11. **Cookie morreu no portal → passo 5**, com o `logged_in_at` do 2.1 que você usou. Depois dele, o 2.1 desta conversa **nunca** traz o mesmo login (nem um mais velho): ou vem um login novo, ou 9.5/9.6. Não use o `/renovar` para isso: ele não invalida a sessão e o passo 2 seguinte devolveria o mesmo cookie morto.
 
 ## 7. Usando o cookie (`dados` do 2.1)
 

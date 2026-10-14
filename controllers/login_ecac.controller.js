@@ -100,12 +100,13 @@ function _responderIndisponivel(res, data, ind) {
     ...identificacao(data),
     status:                "certificado_lotado",
     indisponivel:          true,
+    pular_certificado:     true,
     codigo_ecac:           "93003",
     indisponivel_desde:    ind?.desde || null,
     origem:                ind?.origem || null,
     tentar_novamente_em_s: ind?.restante_s || null,
-    message:               `Certificado '${data.nome}' indisponível no momento: limite de dispositivos ` +
-                           `conectados no eCAC (código 93003). Use outro certificado até a liberação.`,
+    message:               `Certificado '${data.nome}' LOTADO no eCAC (código 93003: limite de dispositivos ` +
+                           `conectados). Pule este certificado e siga para o próximo até a liberação.`,
   });
 }
 

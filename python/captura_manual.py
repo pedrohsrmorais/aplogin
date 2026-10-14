@@ -143,9 +143,23 @@ def texto_paginas_chrome() -> str:
         if aba.get("webSocketDebuggerUrl"):
             try:
                 textos.append(_texto_aba(aba["webSocketDebuggerUrl"]))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"[CDP] Não consegui ler o texto de uma aba: {e!r}")
     return "\n".join(textos)
+
+
+def exigir_dependencias():
+    """Falha na hora, ANTES de o operador gastar um login, se faltar módulo no Python em uso
+    (foi assim que um login válido da Varejo se perdeu: sem 'websocket' a página lia vazia)."""
+    faltando = []
+    for modulo, pacote in (("websocket", "websocket-client"), ("playwright", "playwright")):
+        try:
+            __import__(modulo)
+        except ImportError:
+            faltando.append(pacote)
+    if faltando:
+        raise RuntimeError(f"faltam módulos no Python {sys.executable}: {', '.join(faltando)}. "
+                           f"Instale com: \"{sys.executable}\" -m pip install {' '.join(faltando)}")
 
 
 # Cabeçalho do portal: "Titular (Acesso GOV.BR por Certificado): 36.480.461/0001-56 - SPACEW ..."
@@ -237,6 +251,19 @@ class TitularNaoConfirmado(RuntimeError):
     pass
 
 
+QUARENTENA_DIR = SESSIONS_DIR.parent / "sessions_quarentena"
+
+
+def _quarentena(session_id: int, cookies: list[dict]) -> Path:
+    """Guarda cookies de um login que não deu para conferir: uma sessão fiscal nova
+    nunca pode se perder só porque a conferência falhou."""
+    QUARENTENA_DIR.mkdir(exist_ok=True)
+    arquivo = QUARENTENA_DIR / f"{session_id}_{datetime.now():%Y%m%d_%H%M%S}.json"
+    gravar_json_atomico(arquivo, {"session_id": session_id, "capturado_em": agora_iso(), "cookies": cookies})
+    logger.warning(f"[QUARENTENA] {len(cookies)} cookies guardados em {arquivo}")
+    return arquivo
+
+
 def _recarregar_portal(session_id: int):
     """Leva a aba do Chrome do certificado de volta a /ecac/ (a página logo após o login
     às vezes é uma tela intermediária ou ainda não montou o cabeçalho 'Titular')."""
@@ -275,8 +302,10 @@ def salvar_conferido(session_id: int, cookies: list[dict], tentativas: int = 8) 
         salvar_session(session_id, cookies, titular)
         return titular
     if not titular:
+        arquivo = _quarentena(session_id, cookies)
         raise TitularNaoConfirmado("não foi possível confirmar no portal qual certificado entrou "
-                                   "(titular não encontrado na página) — nada foi salvo")
+                                   f"(titular não encontrado na página). Os cookies NÃO foram para a session, "
+                                   f"mas ficaram guardados em {arquivo}")
 
     cnpj, nome = titular
     logger.info(f"[CONFERE] Titular logado: {formatar_cnpj(cnpj)} - {nome}")

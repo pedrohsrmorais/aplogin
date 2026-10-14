@@ -11,6 +11,11 @@ Uso:
     dados = api.obter_cookie("varejo")             # profile_key, CNPJ ou id da session
     requests.get(url_ecac, headers={"Cookie": dados["cookie_header"]})
 
+    # o cookie morreu no portal (ex.: DCTFWeb recusou a sessão):
+    dados = api.renovar_cookie("varejo", "DCTFWEB_SEM_SESSAO", dados["logged_in_at"], "texto do erro")
+
+    # 9.5 (lotado) em qualquer um dos dois: CertificadoLotado → pule o certificado
+
 Dependência: requests
 """
 
@@ -30,11 +35,15 @@ class HandshakeErro(Exception):
 
 
 class CertificadoLotado(HandshakeErro):
-    """9.5 — eCAC código 93003. .tentar_novamente_em_s diz quando vale tentar de novo."""
+    """9.5 — eCAC código 93003 (limite de dispositivos). PULE o certificado e siga o lote
+    com os outros; .tentar_novamente_em_s diz quando ele volta a ser tentado."""
 
     @property
     def tentar_novamente_em_s(self) -> int | None:
         return (self.resposta.get("dados") or {}).get("tentar_novamente_em_s")
+
+
+MOTIVOS_SESSAO = ("DCTFWEB_SEM_SESSAO", "ECAC_LOGIN", "SESSAO_CAIU", "CAIXA_POSTAL")
 
 
 class ClienteSessionsECAC:
@@ -72,14 +81,35 @@ class ClienteSessionsECAC:
             {certificado, logged_in_at, total_cookies, cookie_header, cookies}
         Levanta CertificadoLotado (9.5), HandshakeErro (outros 9.x) ou TimeoutError.
         """
+        return self._conversa({"id": 2, "certificado": certificado}, certificado)
+
+    def renovar_cookie(self, certificado: str | int, motivo: str, logged_in_at: str | None,
+                       detalhe: str = "") -> dict:
+        """
+        O cookie recebido morreu no portal: 1 → 5 → (3 …) → 4. O servidor invalida o login
+        informado ('Sair com Segurança' no eCAC) e faz um login novo. Retorna o 'dados' do
+        2.1, com logged_in_at SEMPRE mais novo que o informado.
+        motivo: DCTFWEB_SEM_SESSAO | ECAC_LOGIN | SESSAO_CAIU | CAIXA_POSTAL
+        Levanta CertificadoLotado (9.5 → pular o certificado), HandshakeErro ou TimeoutError.
+        """
+        if motivo not in MOTIVOS_SESSAO:
+            raise ValueError(f"motivo inválido: {motivo!r} (use um de {MOTIVOS_SESSAO})")
+        corpo = {"id": 5, "certificado": certificado, "motivo": motivo,
+                 "logged_in_at": logged_in_at, "detalhe": str(detalhe)[:500]}
+        return self._conversa(corpo, certificado)
+
+    def _conversa(self, pedido: dict, certificado) -> dict:
         abertura = self._enviar({"id": 1, "cliente": self.nome_cliente})
         if abertura["codigo"] != "1.1":
             raise HandshakeErro(abertura)
         conversa = abertura["conversa_id"]
 
         try:
-            resp   = self._enviar({"id": 2, "conversa_id": conversa, "certificado": certificado})
+            resp   = self._enviar({**pedido, "conversa_id": conversa})
             limite = time.monotonic() + self.espera_max_s
+
+            if resp["codigo"] == "5.1":                 # login novo iniciado: acompanhar no passo 3
+                resp = {**resp, "id": 3}
 
             while resp["id"] == 3:                      # 3.x = descoberta em andamento
                 if time.monotonic() > limite:

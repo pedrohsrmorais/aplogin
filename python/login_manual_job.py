@@ -226,6 +226,7 @@ def main() -> int:
 
     manter_chrome = False
     try:
+        captura.exigir_dependencias()
         if auto:
             url = login_automatico(posicao)
         else:

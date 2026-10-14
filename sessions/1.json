@@ -6,26 +6,28 @@
   "cnpj": "23448109000191",
   "razao_social": "STUDIO AUDIT LTDA",
   "id_banco": 7,
-  "posicao_windows": 1,
+  "posicao_windows": 2,
+  "created_at": "2026-09-01T17:49:34.269113+00:00",
   "status": "active",
-  "logged_in_at": "2026-10-09T13:51:21.417204+00:00",
-  "last_verified_at": "2026-10-13T18:00:53.648Z",
-  "last_used_at": "2026-10-13T14:32:13.015Z",
+  "logged_in_at": "2026-10-14T14:16:37.516621+00:00",
+  "last_verified_at": "2026-10-14T17:14:45.816Z",
+  "last_used_at": null,
+  "total_cookies": 21,
   "error_message": null,
   "cookies": [
     {
       "nome": "TS01fe94e8",
-      "valor": "019e1ebfde219b6919f0aa64adcb5764813a5bd4cc6ecfcb565333869f02b12604d285c5537ce0615b2b8923fc1e6b29ced647bceee2faa5f0520f77f9b9f4d96f81dbb43d6e32ce140a9c5a02b0c0d7c50010655f",
+      "valor": "019e1ebfde8ab2b6e9609eebde604f696ade4506680eff26e19f93706d3b384097a5cf994ef92bca8b16a80923069b9cc7f82ef095f6f28cf7090823fdaf912c29eaf009d6c93c86f7f9878c80463fc8a906ce5f97",
       "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/autenticacao/login/govbrsso",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "ASP.NET_SessionId",
-      "valor": "mivfz5wpcjtmfsdni1ktnwkj",
+      "valor": "qcbv224n44wwyqzcbtu3ldsn",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
@@ -35,37 +37,37 @@
     },
     {
       "nome": "BIGipServer~WEBREC~POOL_RECEITA_443",
-      "valor": "rd1o00000000000000000000ffffa194e716o443",
+      "valor": "rd1o00000000000000000000ffffa194e71ao443",
       "dominio": "www.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "TS00000000076",
-      "valor": "0877702dbcab280073186e81bfbafddd31f3b9ce66a85648e00fed9c77110f17edf953721bb4e63b155647b9ef1478f5082c779f9609d0007191d23db293217deb6798145d1f615213b29f87868dd8647aa2a1bd2353944dae331feb710a9b4e3d1cbc34310f2d2da78b1f429a6757bda6b03edcc0d803f7d8f0a1ffd31ca17f6f24df317db10372d8c1863774f73efc0068c855f43131da40b40dd3aeb6934dc58fc48b901737cfa8d3cc6eedc42559bba82c59b74b37f7288e2b0434e76f35f8d6f037b34164d21303f4cd301bd2e5b21a7cbec670ace8778e6406bb29f4ecc4e62c8a696773d7235b4d716614b82f5158ad67893ae55ea5ed076d485721b39487b740c00ca41a",
+      "valor": "0877702dbcab280068b61934c1f2d104396013f9e78d5f1ef723cfc252c371759a5eb27869d5221dbba2148401ebeb4208561024ca09d000430cc6792c1bda0a21f34fb2eb62970bc733bcc41d2a1987db7016790efd6848b088f5fda534ce3fbb77f1df58fc844b65e37a89fe75309952150d5d12150da522bd285cfd66dffa0cddf8c645cdfcad97218f3a3e8fbbf102d808a7c5b07b141e3cd8d670e0b39cfb488248a01063e366ddd12700f9ec380c9b71dbc45b77f97b0f630377c46bac0d39d9716db76a63c963385e8f0e6c1157867373fd0b81bcb197dddd087c7902d8b22418a43299a20a1ae3f08670864e7f002ac4989f6dbcf5dc54e7d4af32533bf05349614c9887",
       "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "TSPD_101_DID",
-      "valor": "0877702dbcab280073186e81bfbafddd31f3b9ce66a85648e00fed9c77110f17edf953721bb4e63b155647b9ef1478f5082c779f96063800deded54cd856a99817875c7eea4f50ea87e7a166ac1129fe7de8b3cbcba5680dcf317404872499981469fa2458b68e154dac651bb3534a94",
+      "valor": "0877702dbcab280068b61934c1f2d104396013f9e78d5f1ef723cfc252c371759a5eb27869d5221dbba2148401ebeb4208561024ca063800a4d15cc425d2a5270fb8dfd48f1a240a09bba71676bfec35925870192bf46f1cd10025f245f47a1e748eff661c782d359b5d21ff9a1402d2",
       "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "Session_Gov_Br_Prod",
-      "valor": "okClFPOng84_JKt_o9Dcg7FUDa-fN2s64Q-OsNX2.scp-bb97f88cd-7h46x",
+      "valor": "qKsshnkL8owYLseXm2osULhx97PFcZtL2rFAsA2Z.scp-bb97f88cd-xlr2q",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
@@ -75,7 +77,7 @@
     },
     {
       "nome": "INGRESSCOOKIE",
-      "valor": "0f775ab6995db7ba",
+      "valor": "87145df810ca6445",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
@@ -84,63 +86,63 @@
       "expira": null
     },
     {
-      "nome": "TS0197b850",
-      "valor": "0160f96952bcb839ece179819333ce0fd48c68a4189f7378c2053484ec672faaf8f092d138e84cec5fc7c44149f4a255889363e1af",
-      "dominio": "sso.acesso.gov.br",
-      "path": "/",
-      "http_only": false,
-      "secure": false,
-      "samesite": "Lax",
-      "expira": null
-    },
-    {
       "nome": "TS0185eea4",
-      "valor": "0160f96952bcb839ece179819333ce0fd48c68a4189f7378c2053484ec672faaf8f092d138e84cec5fc7c44149f4a255889363e1af",
+      "valor": "015f5f84986829c473cab3d915cc0dcda132905d4741461292506f5bff2642ea28a808c716c8d95d5dd0cbbf238d9d7937e6df19d2",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
+      "expira": null
+    },
+    {
+      "nome": "TS0197b850",
+      "valor": "015f5f849809600046229e1a106a04cfbdc1da2e7c9e480b793d1359fca64810f24d93c508ffd20da1628248a4f2b43f030ecfa8f7",
+      "dominio": "sso.acesso.gov.br",
+      "path": "/",
+      "http_only": false,
+      "secure": false,
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "Govbrcoord",
-      "valor": "CLTMwLjAyNTNfLTUxLjIwNjU%3D",
+      "valor": "CLTMwLjAyNTNfLTUxLjIwOTg%3D",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
-      "expira": "2027-11-13T13:50:41.022Z"
+      "samesite": null,
+      "expira": "2027-11-18T14:16:13.763Z"
     },
     {
       "nome": "GovbrUid_v%2F53H5QdDAZX%2FxPx",
-      "valor": "eyJraWQiOiJkZXZpY2VDcnlwdG9ncmFwaHkiLCJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..-xXcQN6B-xZwi-gF.ZjCU1fvHEy003VT9jKD_DII0aY0ZUw_z3AgXgtm2E3jvucy0-rAEAodGBl2PrSrSadJeGaLXCVM7OVWg45n47N7s1qAWeTFO9CltrSX--mXfg08vxM0ZbdMHznjR53ed0w65R-a2mDGrcBgv5U0OXJXFavqeDr0.oRxMsenddaiA1wFa5chDdQ",
+      "valor": "eyJraWQiOiJkZXZpY2VDcnlwdG9ncmFwaHkiLCJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..z-tjx0I6w5w1anoR.UKYxNV-8-skIz18pLHKLqMgat2AhGPKeDVG4WhZJCVFsD1rlhSWND_WXWzAH8DUByXMe6EfSN91vCIj7rP6-yBhRv3DKP-vMD1VSNAQULyhL0XTRfRHpil_MwXnsm0_sficGxXCTo0hOrzdydr7zkMLHHv20eIU.gT2wlVT80xFQ3NnAbmVcLw",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-13T13:51:05.271Z"
+      "expira": "2027-11-18T14:16:27.063Z"
     },
     {
       "nome": "Govbrid",
-      "valor": "9f797136-0ac3-4e1f-a618-73cbedb096f2",
+      "valor": "4d0fbdf3-e60d-49bb-98bf-c0aa32deb3ac",
       "dominio": ".sso.acesso.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "Lax",
-      "expira": "2027-11-13T13:51:05.272Z"
+      "expira": "2027-11-18T14:16:27.063Z"
     },
     {
-      "nome": "TS0237f57b027",
-      "valor": "0877702dbcab2000c74697df65e4dc979ff0259c986c4e849d0ef92d244ffa2b4536c7f6160e56ad08649595dc113000d1cb6ad23358f98df2fd90921153b6aebbf2c3661cef6a01bd06eac567a62ef4d4cb315ede575365ecdfec1cc560858a",
+      "nome": "TSd2153684027",
+      "valor": "0877702dbcab20003e8b35555caf8d43643cebbb0bc680dbd9d995ccde74fd7bbbcf44731135e689085473b8bb113000790b40530f82b351af60435d65a83694eddfa201f499f3ed7862fd2a64c8330ea9fe204abe792556f3cf129ffaf1dca5",
       "dominio": "sso.acesso.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
@@ -150,37 +152,37 @@
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "COOKIECAV",
-      "valor": "20d894f94ea96592a2165f7922abc12a3f9e03e0194442fff5c60955fd5e6e6b6fcf60553badbdc34442ace3ee06f758447566c37942ef2a872b8a8ac2505f95",
+      "valor": "69d922b28e743874e36e1638e74aa428f1149c670f9baa4eb3b1c4cc8b1c2eb8149c4d488adf6175946c853682ccb780ec3eab884d89266bb130ebdf28c62df8",
       "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": true,
       "secure": true,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "ecacrlmp",
-      "valor": "P6gHdiZwbEz8k00FK/cpl7+36yl8Gy64B5eOegaZT4M=",
+      "valor": "PgKy6K7T2eXnMr2YniYuqOl23Wvo/bK6ef1kdmtYeKI=",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "TS0188162d",
-      "valor": "019e1ebfde71bf23de2b62ed66c260bcdec9d85c2b6ecfcb565333869f02b12604d285c5537ce0615b2b8923fc1e6b29ced647bcee55912e3c571ff95478b766e8c2968bbceac1f8e6a555b571a4133f33a33e2b184356db3ae03a26aeb6456000a3b40e52",
+      "valor": "019e1ebfde9074b171d9302a7906689d775dfedd8c0eff26e19f93706d3b384097a5cf994ef92bca8b16a80923069b9cc7f82ef095c188a9c94e616f82f1edefc5ae97f62e744486a047f8768175ce159ea5e39785438807c2cb3c020385dd950d29c0e3a0",
       "dominio": ".cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
@@ -190,22 +192,22 @@
       "path": "/",
       "http_only": false,
       "secure": false,
-      "samesite": "Lax",
+      "samesite": null,
       "expira": null
     },
     {
       "nome": "__cf_bm",
-      "valor": "0fcm5ROb8T2abINDAlzeB7N_b3jrkNBtAVP20n6QZQ0-1791913847.8174856-1.0.1.1-HJYY0yd4tdp9DF_B1fIoL3AV4hPOnWIS0egAzn.0MR_OnEEUt9daG1WxuVaX29DegXd5tOCoh5.8aOc0UMlMkknkoHDP8Ujp0TFF8RTdkl2dafRcQjKBjj9amPBMADx3",
+      "valor": "B_wckimPFY07w6MOcaSTboJx9xZNx5_mgLNoZQEPSOI-1791997481.2231145-1.0.1.1-FR9tjQbEHSQyiksZdZeVOat2hSVd83i_4nMf6pR8fGwHmgPgkAGri98tmAHYdd.KAPZ8hXKNpQY.gfD6s9RLk6u7w9pVSEQocnKwqYs0CczGO3gQ62.RO0oem4NEz.ub",
       "dominio": ".hcaptcha.com",
       "path": "/",
       "http_only": true,
       "secure": true,
       "samesite": "None",
-      "expira": "2026-10-13T18:20:47.851Z"
+      "expira": "2026-10-14T17:34:41.252Z"
     },
     {
       "nome": "TS014d0691",
-      "valor": "019e1ebfde3a938a851a8af4d8fa4f5bf7da1d1a9b1ad312c4f31b160bde3a0d0b8c8f0496a1c7f718dce8e6af99651ea2138515f64e237186df06b0dbddd7f2c5c2d7c3476167d571d946096959633cf18ba0c654",
+      "valor": "019e1ebfde7979683381803802cce1ff7a0b98d1cd77ccc601bdd3fed42bbfdac7e5a1125a91163bfef82f287e0c980d0b596fcd35379e3ad7c320e55e2941785c849333ad3e536c6c91538ef958ee9efa2d19ecec",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -215,7 +217,7 @@
     },
     {
       "nome": "TSafd868f7027",
-      "valor": "082670627aab2000ef3fbe0837afe4a28951e60b6c36cdac734f0ab400c2b8477551bced7aa26e82085f7248d91130002cb5a0bf734d03f0888bec9d81ca84f32f05b2dba2b6431077a829e824490bf9ab509c071a5517c7ccdcf276b69ea498",
+      "valor": "082670627aab20000bb24e0a49fe6c4f2f7fce3576272f2a71e0b2ae9db26cb89e01e7fdb01fea0808f13287021130005055f84319e2ffebb2636e435446a9adb7664d702bdd551157ab6d1b5f7b5cd763dd6ed8146008c79416438d8a985ebe",
       "dominio": "cav.receita.fazenda.gov.br",
       "path": "/",
       "http_only": false,
@@ -224,10 +226,8 @@
       "expira": null
     }
   ],
-  "total_cookies": 21,
-  "created_at": "2026-09-01T17:49:34.269113+00:00",
   "titular_cnpj": "23448109000191",
   "titular_nome": "STUDIO AUDIT LTDA",
   "indisponivel": null,
-  "last_keepalive_at": "2026-10-13T18:00:53.648Z"
+  "last_keepalive_at": "2026-10-14T17:14:45.816Z"
 }

@@ -35,9 +35,9 @@ let _emRodada = false;
 
 const _soDigitos = (v) => String(v ?? "").replace(/\D/g, "");
 
-function _get(cookieHeader) {
+function _get(cookieHeader, url = URL_PORTAL) {
   return new Promise((resolve, reject) => {
-    const req = https.request(URL_PORTAL, {
+    const req = https.request(url, {
       method:  "GET",
       agent:   agente,
       timeout: 30_000,
@@ -274,6 +274,20 @@ async function rodada({ gravar = true } = {}) {
   return resumo;
 }
 
+/**
+ * "Sair com Segurança" no eCAC com os cookies da session: encerra a sessão no servidor
+ * e libera a vaga do certificado (sessão velha ocupando vaga = 93003 no login novo).
+ * Melhor esforço: nunca lança, desiste em 10s.
+ */
+async function sairComSeguranca(data) {
+  if (!data?.cookies?.length) return "sem cookies";
+  const pedido = _get(sessions.cookieHeader(data.cookies), `https://${HOST}/autenticacao/Login/Logout`)
+    .then((r) => `HTTP ${r.status}`)
+    .catch((e) => `erro: ${e.message}`);
+  const limite = new Promise((ok) => setTimeout(() => ok("sem resposta em 10s"), 10_000));
+  return Promise.race([pedido, limite]);
+}
+
 function iniciar() {
   if (!ATIVO) {
     console.log("[Keepalive] Desligado (KEEPALIVE=0)");
@@ -284,4 +298,4 @@ function iniciar() {
   setInterval(() => rodada().catch((e) => console.error("[Keepalive] Falha:", e.message)), INTERVALO_S * 1000).unref();
 }
 
-module.exports = { iniciar, rodada };
+module.exports = { iniciar, rodada, sairComSeguranca };

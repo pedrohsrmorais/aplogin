@@ -11,7 +11,9 @@ todos ficarem abertos ao mesmo tempo (a API dá F5 em cada um a cada 5 min).
 Abrir o login de um certificado fecha só o Chrome DAQUELE certificado.
 """
 
+import json
 import re
+import socket
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -69,3 +71,53 @@ def aberto(session_id) -> bool:
             return True
     except Exception:
         return False
+
+
+def porta_aberta(session_id, timeout: float = 0.25) -> bool:
+    """Teste rápido (sem HTTP) para usar no refresh do painel."""
+    try:
+        with socket.create_connection(("127.0.0.1", porta(session_id)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def processos_do_certificado(session_id) -> list[dict]:
+    """chrome.exe deste certificado com a sessão do Windows em que rodam (SessionId)."""
+    alvo = re.escape(perfil(session_id)) + r'(\"|\s|$)'
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+          f"Where-Object {{ $_.CommandLine -match '{alvo}' }} | "
+          "ForEach-Object { \"$($_.ProcessId),$($_.SessionId)\" }")
+    saida = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True).stdout
+    procs = []
+    for linha in saida.split():
+        pid, _, sessao = linha.partition(",")
+        if pid.isdigit() and sessao.isdigit():
+            procs.append({"pid": int(pid), "sessao_windows": int(sessao)})
+    return procs
+
+
+def abas(session_id) -> list[dict]:
+    """Abas (type=page) do Chrome do certificado; [] se ele não está aberto."""
+    try:
+        with urllib.request.urlopen(f"{cdp_url(session_id)}/json", timeout=3) as r:
+            return [a for a in json.loads(r.read()) if a.get("type") == "page"]
+    except Exception:
+        return []
+
+
+def cdp(ws_url: str, metodo: str, params: dict | None = None, timeout: float = 30):
+    """Uma chamada CDP numa aba (por websocket). Levanta RuntimeError se o Chrome recusar."""
+    import websocket
+    ws = websocket.create_connection(ws_url, timeout=timeout)
+    try:
+        ws.send(json.dumps({"id": 1, "method": metodo, "params": params or {}}))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg.get("id") == 1:
+                if "error" in msg:
+                    raise RuntimeError(f"CDP {metodo}: {msg['error'].get('message')}")
+                return msg.get("result", {})
+    finally:
+        ws.close()

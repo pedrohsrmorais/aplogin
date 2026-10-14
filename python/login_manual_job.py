@@ -192,8 +192,11 @@ def main() -> int:
     nome    = data.get("nome") or captura.MAPA_CERTIFICADOS.get(args.session_id, f"Session {args.session_id}")
     razao   = data.get("razao_social") or nome
     cnpj    = captura.formatar_cnpj(data.get("cnpj")) if data.get("cnpj") else "(CNPJ não cadastrado)"
-    posicao = int(data.get("posicao_windows") or args.session_id)
     auto    = args.modo == "automatico"
+    # Posição na lista do Chrome calculada agora pelo CNPJ (muda ao instalar/renovar certificados)
+    posicao = captura.posicao_na_lista(data.get("cnpj")) or int(data.get("posicao_windows") or args.session_id)
+    if posicao != data.get("posicao_windows"):
+        captura.atualizar_session(args.session_id, posicao_windows=posicao)
 
     ctypes.windll.kernel32.SetConsoleTitleW(
         f"eCAC - login {'AUTOMATICO' if auto else 'manual'}: {nome} (job {args.job_id})")
@@ -221,7 +224,9 @@ def main() -> int:
     logger.info(f"[CHROME] Chrome deste certificado: porta {captura.CDP_PORT} "
                 f"(os Chromes dos outros certificados ficam abertos)")
 
+    manter_chrome = False
     try:
+        captura.exigir_dependencias()
         if auto:
             url = login_automatico(posicao)
         else:
@@ -251,8 +256,10 @@ def main() -> int:
         registrar_erro_session(str(e))
         escrever_status("falhou", str(e))
         codigo = 1
-    if codigo != 0:
-        # Login não serviu: libera a memória desse Chrome (os outros seguem abertos)
+        manter_chrome = isinstance(e, captura.TitularNaoConfirmado)
+    if codigo != 0 and not manter_chrome:
+        # Login não serviu: libera a memória desse Chrome (os outros seguem abertos).
+        # Se foi só o titular que não deu para conferir, o Chrome fica aberto para você ver a página.
         chrome_perfis.fechar(args.session_id)
 
     # Espera a API responder aos clientes para mostrar a RESPONSE aqui

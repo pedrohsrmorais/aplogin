@@ -14,6 +14,7 @@ const fs           = require("fs");
 const path         = require("path");
 const { execFile } = require("child_process");
 const loginManual  = require("../services/login_manual.service");
+const keepalive    = require("../services/keepalive.service");
 const {
   SESSIONS_DIR,
   lerSession:             _lerSession,
@@ -99,12 +100,13 @@ function _responderIndisponivel(res, data, ind) {
     ...identificacao(data),
     status:                "certificado_lotado",
     indisponivel:          true,
+    pular_certificado:     true,
     codigo_ecac:           "93003",
     indisponivel_desde:    ind?.desde || null,
     origem:                ind?.origem || null,
     tentar_novamente_em_s: ind?.restante_s || null,
-    message:               `Certificado '${data.nome}' indisponível no momento: limite de dispositivos ` +
-                           `conectados no eCAC (código 93003). Use outro certificado até a liberação.`,
+    message:               `Certificado '${data.nome}' LOTADO no eCAC (código 93003: limite de dispositivos ` +
+                           `conectados). Pule este certificado e siga para o próximo até a liberação.`,
   });
 }
 
@@ -303,6 +305,17 @@ function verificarTodasSessions(req, res) {
   });
 }
 
+/** F5 agora em todas as sessions ativas (o mesmo do ciclo de 5 min) e devolve o resultado. */
+async function keepaliveAgora(req, res) {
+  const resumo = await keepalive.rodada();
+  if (resumo === null) {
+    return res.status(409).json({ ok: false, ocupado: true, message: "Já há uma verificação em andamento." });
+  }
+  return res.json({ ok: true, verificadas: resumo.length, resultado: resumo.map((s) => ({
+    id: s.id, nome: s.nome, resultado: s.resultado, via: s.via || null, detalhe: s.detalhe || null,
+  })) });
+}
+
 function obterLogs(req, res) {
   const n = parseInt(req.query.lines || "50", 10);
 
@@ -345,6 +358,7 @@ module.exports = {
   obterSessionAtiva,
   forcarRenovacao,
   verificarTodasSessions,
+  keepaliveAgora,
   obterLogs,
   obterLogJob,
 };

@@ -7,6 +7,7 @@ const {
   obterSessionAtiva,
   forcarRenovacao,
   verificarTodasSessions,
+  keepaliveAgora,
   obterLogs,
   obterLogJob,
 } = require("../controllers/login_ecac.controller");
@@ -25,10 +26,11 @@ router.use(authMiddleware);
 router.post("/handshake",          handshake);
 router.get("/handshake/protocolo", protocolo);
 
-router.get("/sessions",              listarSessions);
-router.get("/sessions/ativa",        obterSessionAtiva);
-router.post("/sessions/verificar",   verificarTodasSessions);
-router.get("/sessions/:id",          obterSession);
+router.get("/sessions",          listarSessions);
+router.get("/sessions/ativa",    obterSessionAtiva);
+router.post("/sessions/verificar", verificarTodasSessions);
+router.post("/sessions/keepalive", keepaliveAgora);
+router.get("/sessions/:id",      obterSession);
 router.post("/sessions/:id/renovar", forcarRenovacao);
 router.post("/sessions/:id/cookies", importarCookies);   // renovação via ecac_launcher
 

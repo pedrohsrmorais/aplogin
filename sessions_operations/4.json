@@ -1,0 +1,18 @@
+{
+  "id": 4,
+  "nome": "Braga Monteiro",
+  "profile_key": "braga",
+  "empresa": "Braga e Monteiro",
+  "cnpj": "01501108000120",
+  "razao_social": "BRAGA E MONTEIRO ADVOGADOS ASSOCIADOS",
+  "id_banco": 19,
+  "posicao_windows": 5,
+  "created_at": "2026-09-01T17:49:34.277417+00:00",
+  "status": "inactive",
+  "logged_in_at": null,
+  "last_verified_at": null,
+  "last_used_at": null,
+  "total_cookies": 0,
+  "error_message": "Login manual não concluído: No module named 'urllib3'",
+  "cookies": []
+}

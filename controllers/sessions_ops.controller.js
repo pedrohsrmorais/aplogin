@@ -11,7 +11,15 @@
  *   GET  /api/ops/sessions          → listarSessionsOps
  *   GET  /api/ops/sessions/ativa    → obterSessionAtivaOps
  *   GET  /api/ops/sessions/:id      → obterSessionOps
+ *
+ * NOVA ROTA (escrita, não ops):
+ *   POST /api/sessions/:id/cookies  → importarCookies
+ *   Recebe cookies capturados pelo ecac_launcher (renovação local pelo usuário)
+ *   e os salva em sessions/ marcando status como "active".
  */
+
+const fs   = require("fs");
+const path = require("path");
 
 const {
   lerSession,
@@ -23,7 +31,13 @@ const {
   SESSIONS_OPS_DIR,
 } = require("../services/sessions_ops.service");
 
+// Diretório de escrita (sessions/, não o ops/ read-only)
+const SESSIONS_DIR = path.join(__dirname, "../sessions");
+
 console.log("[OpsController] SESSIONS_OPS_DIR →", SESSIONS_OPS_DIR);
+console.log("[OpsController] SESSIONS_DIR      →", SESSIONS_DIR);
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 function _enviarSession(res, data) {
   return res.json({
@@ -36,6 +50,8 @@ function _enviarSession(res, data) {
     cookies:       data.cookies,
   });
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * GET /api/ops/sessions
@@ -133,8 +149,108 @@ function obterSessionOps(req, res) {
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * POST /api/sessions/:id/cookies
+ * ================================
+ * Recebe cookies capturados localmente pelo ecac_launcher (fluxo de renovação
+ * manual pelo usuário) e os persiste em sessions/<id>.json, marcando a sessão
+ * como "active".
+ *
+ * Body esperado:
+ *   { "cookies": [ { nome, valor, dominio, path, http_only, secure, samesite, expira }, … ] }
+ *
+ * Resposta de sucesso (200):
+ *   { ok, session_id, nome, total_cookies, logged_in_at }
+ *
+ * ATENÇÃO: escreve em sessions/ (não em sessions_operations/, que é read-only).
+ */
+function importarCookies(req, res) {
+  const { id }      = req.params;
+  const { cookies } = req.body || {};
+
+  // ── Validação ──────────────────────────────────────────────────────────────
+  if (!Array.isArray(cookies) || cookies.length === 0) {
+    return res.status(400).json({
+      ok:    false,
+      error: "Campo 'cookies' ausente ou vazio.",
+    });
+  }
+
+  // Valida estrutura mínima de pelo menos um cookie
+  const primeiro = cookies[0];
+  if (!primeiro.nome || primeiro.valor === undefined) {
+    return res.status(400).json({
+      ok:    false,
+      error: "Cookies com formato inválido. Esperado: { nome, valor, dominio, path, … }",
+    });
+  }
+
+  // ── Lê a session existente ─────────────────────────────────────────────────
+  const sessionPath = path.join(SESSIONS_DIR, `${id}.json`);
+
+  if (!fs.existsSync(sessionPath)) {
+    return res.status(404).json({
+      ok:    false,
+      error: `Session ${id} não encontrada em sessions/.`,
+    });
+  }
+
+  let session;
+  try {
+    session = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
+  } catch (e) {
+    return res.status(500).json({
+      ok:    false,
+      error: `Erro ao ler session ${id}: ${e.message}`,
+    });
+  }
+
+  // ── Atualiza e salva ───────────────────────────────────────────────────────
+  const agora = new Date().toISOString();
+
+  session.cookies        = cookies;
+  session.total_cookies  = cookies.length;
+  session.status         = "active";
+  session.logged_in_at   = agora;
+  session.last_used_at   = agora;
+  session.error_message  = null;
+
+  // Registra que a renovação foi feita pelo launcher (auditoria)
+  session.renovado_pelo_launcher = agora;
+
+  const tmp = sessionPath + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(session, null, 2), "utf8");
+    fs.renameSync(tmp, sessionPath);  // escrita atômica: API nunca lê pela metade
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    return res.status(500).json({
+      ok:    false,
+      error: `Erro ao salvar session ${id}: ${e.message}`,
+    });
+  }
+
+  console.log(
+    `[importarCookies] Session ${id} (${session.nome}) renovada via launcher` +
+    ` — ${cookies.length} cookies — ${agora}`
+  );
+
+  return res.json({
+    ok:           true,
+    session_id:   id,
+    nome:         session.nome,
+    total_cookies: cookies.length,
+    logged_in_at:  agora,
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 module.exports = {
   listarSessionsOps,
   obterSessionAtivaOps,
   obterSessionOps,
+  importarCookies,
 };

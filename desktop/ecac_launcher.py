@@ -26,8 +26,8 @@ from tkinter import messagebox, simpledialog
 # ══════════════════════════════════════════════════════════════════════════════
 # FLAG DE AMBIENTE — muda aqui antes de compilar
 # ══════════════════════════════════════════════════════════════════════════════
-MODO_WINDOWS = False   # False = Linux (dev) | True = Windows (produção)
-DEBUG        = True    # False = sem prints de debug (use False ao compilar)
+MODO_WINDOWS = True   # False = Linux (dev) | True = Windows (produção)
+DEBUG        = False    # False = sem prints de debug (use False ao compilar)
 # ══════════════════════════════════════════════════════════════════════════════
 
 SENHA_RENOVAR = "teclado"

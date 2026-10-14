@@ -32,7 +32,7 @@ router.post("/sessions/verificar", verificarTodasSessions);
 router.post("/sessions/keepalive", keepaliveAgora);
 router.get("/sessions/:id",      obterSession);
 router.post("/sessions/:id/renovar", forcarRenovacao);
-router.post("/sessions/:id/cookies", importarCookies);   // renovação via ecac_launcher
+router.post("/sessions/:id/cookies", importarCookies);
 
 router.get("/ops/sessions",          listarSessionsOps);
 router.get("/ops/sessions/ativa",    obterSessionAtivaOps);

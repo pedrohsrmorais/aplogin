@@ -15,6 +15,7 @@ const {
   listarSessionsOps,
   obterSessionAtivaOps,
   obterSessionOps,
+  importarCookies,
 } = require("../controllers/sessions_ops.controller");
 
 const router = Router();
@@ -29,6 +30,7 @@ router.get("/sessions/ativa",        obterSessionAtiva);
 router.post("/sessions/verificar",   verificarTodasSessions);
 router.get("/sessions/:id",          obterSession);
 router.post("/sessions/:id/renovar", forcarRenovacao);
+router.post("/sessions/:id/cookies", importarCookies);   // renovação via ecac_launcher
 
 router.get("/ops/sessions",          listarSessionsOps);
 router.get("/ops/sessions/ativa",    obterSessionAtivaOps);

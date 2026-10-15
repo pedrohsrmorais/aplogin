@@ -8,6 +8,10 @@ e ao clicar abre o Chrome local com os cookies injetados via Playwright.
 Também permite RENOVAR uma sessão: o usuário faz o login manualmente
 no Chrome local, o app captura os cookies e envia para a API.
 Renovação exige senha "teclado".
+
+CNPJ: cada sessão tem um campo CNPJ opcional. Se preenchido, o app
+intercepta cada resposta do hCaptcha e aproveita o token resolvido para
+disparar automaticamente um POST de troca de CNPJ — invisível ao usuário.
 """
 
 import json
@@ -21,13 +25,13 @@ from pathlib import Path
 
 import requests
 import customtkinter as ctk
-from tkinter import messagebox, simpledialog
+from tkinter import messagebox
 
 # ══════════════════════════════════════════════════════════════════════════════
 # FLAG DE AMBIENTE — muda aqui antes de compilar
 # ══════════════════════════════════════════════════════════════════════════════
 MODO_WINDOWS = False   # False = Linux (dev) | True = Windows (produção)
-DEBUG        = False    # False = sem prints de debug (use False ao compilar)
+DEBUG        = True    # False = sem prints de debug (use False ao compilar)
 # ══════════════════════════════════════════════════════════════════════════════
 
 SENHA_RENOVAR = "teclado"
@@ -48,6 +52,13 @@ URL_LOGIN  = "https://cav.receita.fazenda.gov.br/autenticacao/login/govbrsso"
 PORTA_CDP  = 9222
 BASE_DIR   = Path(__file__).resolve().parent
 PERFIL_DIR = BASE_DIR / "_chrome_profile_ecac"
+
+# Endpoint de troca de CNPJ PJ no eCAC
+ECAC_MUDAR_PAPEL_URL = (
+    "https://cav.receita.fazenda.gov.br/autenticacao/api/mudarpapel/procuradorpj"
+)
+# sitekey fixo do hCaptcha do eCAC (aparece em todos os checksiteconfig)
+ECAC_HCAPTCHA_SITEKEY = "48378d4b-eb31-409e-904d-e0c3f0aaa655"
 
 CHROME_PATHS_WINDOWS = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -126,7 +137,9 @@ def encontrar_chrome() -> str:
             dbg(f"Chrome encontrado: {c}")
             return c
     so = "Windows" if MODO_WINDOWS else "Linux"
-    raise RuntimeError(f"Chrome não encontrado no {so}.\nInstale o Google Chrome e tente novamente.")
+    raise RuntimeError(
+        f"Chrome não encontrado no {so}.\nInstale o Google Chrome e tente novamente."
+    )
 
 
 def fechar_chrome():
@@ -209,9 +222,6 @@ def converter_cookies_para_playwright(cookies_raw: list) -> list[dict]:
 def converter_cookies_para_api(cookies_cdp: list) -> list[dict]:
     """
     Formato CDP (capturado do Chrome local) → formato da API para salvar no servidor.
-
-    CDP retorna: name, value, domain, path, httpOnly, secure, sameSite, expires (timestamp)
-    API espera:  nome, valor, dominio, path, http_only, secure, samesite, expira (ISO)
     """
     SAMESITE_REVERSO = {"Strict": "Strict", "Lax": "Lax", "None": "None"}
     resultado = []
@@ -242,7 +252,6 @@ def extrair_cookies_chrome(porta: int = PORTA_CDP) -> list[dict]:
     """Extrai todos os cookies do Chrome via CDP (WebSocket)."""
     import websocket  # websocket-client
 
-    # Pega o webSocket URL da primeira aba
     tabs = requests.get(f"http://localhost:{porta}/json", timeout=5).json()
     ws_url = None
     for tab in tabs:
@@ -273,7 +282,6 @@ def extrair_cookies_chrome(porta: int = PORTA_CDP) -> list[dict]:
 
     cookies = result.get("cookies", [])
     dbg(f"extrair_cookies_chrome → {len(cookies)} cookies brutos")
-    # Filtra só os do eCAC/gov
     dominios_relevantes = ["receita.fazenda.gov.br", "sso.acesso.gov.br", "hcaptcha.com"]
     filtrados = [
         c for c in cookies
@@ -283,13 +291,118 @@ def extrair_cookies_chrome(porta: int = PORTA_CDP) -> list[dict]:
     return filtrados
 
 
+# ── Interceptador de CNPJ via hCaptcha ───────────────────────────────────────
+
+def _trocar_cnpj_com_token(token: str, cnpj: str, cookies_playwright: list) -> None:
+    """
+    Dispara POST para /mudarpapel/procuradorpj usando o token hCaptcha
+    já resolvido pelo browser. Roda em thread separada para não bloquear
+    o request original do usuário.
+
+    O eCAC espera um form-encoded POST com os campos:
+      - NIPapel          → CNPJ (só dígitos)
+      - TipoPapel        → 3   (procurador PJ)
+      - TinoNIPapel      → 2
+      - h-captcha-response → token resolvido
+    """
+    cnpj_limpo = cnpj.replace(".", "").replace("/", "").replace("-", "").strip()
+    dbg(f"_trocar_cnpj_com_token: CNPJ={cnpj_limpo} token={token[:30]}...")
+
+    # Monta o cookie header a partir dos cookies da sessão para autenticar o POST
+    cookie_str = "; ".join(
+        f"{c['name']}={c['value']}"
+        for c in cookies_playwright
+        if "receita.fazenda.gov.br" in c.get("domain", "")
+    )
+
+    headers = {
+        "Content-Type":  "application/x-www-form-urlencoded",
+        "Referer":       "https://cav.receita.fazenda.gov.br/ecac/",
+        "Origin":        "https://cav.receita.fazenda.gov.br",
+        "Cookie":        cookie_str,
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+    }
+
+    payload = {
+        "NIPapel":             cnpj_limpo,
+        "TipoPapel":           "3",
+        "TinoNIPapel":         "2",
+        "h-captcha-response":  token,
+    }
+
+    try:
+        r = requests.post(
+            ECAC_MUDAR_PAPEL_URL,
+            data=payload,
+            headers=headers,
+            timeout=10,
+        )
+        dbg(f"_trocar_cnpj_com_token: status={r.status_code} body={r.text[:120]}")
+    except Exception as e:
+        dbg(f"_trocar_cnpj_com_token: erro na requisição: {e}")
+
+
+def instalar_interceptador_cnpj(page, cnpj: str, cookies_playwright: list) -> None:
+    """
+    Instala um route handler no Playwright que:
+      1. Deixa todos os requests passarem normalmente
+      2. Após cada resposta do hCaptcha (/getcaptcha/), extrai o
+         generated_pass_UUID e dispara a troca de CNPJ em background
+
+    O usuário não vê nada — tudo acontece na camada de rede.
+    A troca é disparada a cada token novo, garantindo que o estado
+    server-side do eCAC sempre aponte para o CNPJ correto.
+    """
+    sitekey = ECAC_HCAPTCHA_SITEKEY
+    dbg(f"instalar_interceptador_cnpj: CNPJ={cnpj} sitekey={sitekey}")
+
+    def handle_route(route, request):
+        # Deixa o request original seguir e captura a resposta
+        response = route.fetch()
+
+        # Só processa respostas do endpoint de resolução do hCaptcha
+        if sitekey in request.url and "getcaptcha" in request.url:
+            try:
+                body = response.json()
+                token = body.get("generated_pass_UUID") or body.get("pass")
+                if token and isinstance(token, str) and token.startswith("P1_"):
+                    dbg(f"interceptador: token capturado ({token[:30]}...) — disparando troca CNPJ")
+                    threading.Thread(
+                        target=_trocar_cnpj_com_token,
+                        args=(token, cnpj, cookies_playwright),
+                        daemon=True,
+                    ).start()
+                else:
+                    dbg(f"interceptador: resposta hCaptcha sem token válido: {str(body)[:80]}")
+            except Exception as e:
+                dbg(f"interceptador: erro ao processar resposta hCaptcha: {e}")
+
+        route.fulfill(response=response)
+
+    # Intercepta todas as URLs (filtramos dentro do handler)
+    page.route("**/*", handle_route)
+    dbg("interceptador_cnpj instalado")
+
+
 # ── Abrir eCAC com cookies da API ─────────────────────────────────────────────
 
-def abrir_ecac(cookies_raw: list):
-    """Fecha Chrome anterior, abre novo com perfil dedicado e injeta cookies."""
+def abrir_ecac(cookies_raw: list, cnpj_alvo: str | None = None):
+    """
+    Fecha Chrome anterior, abre novo com perfil dedicado, injeta cookies.
+    Se cnpj_alvo for informado, instala interceptador que troca o CNPJ
+    automaticamente a cada token hCaptcha resolvido pelo portal.
+
+    O interceptador roda em background enquanto o Playwright mantém
+    conexão com o Chrome. A conexão fica aberta indefinidamente em uma
+    thread separada — se o Chrome fechar, a thread encerra sozinha.
+    """
     from playwright.sync_api import sync_playwright
 
-    dbg(f"abrir_ecac: {len(cookies_raw)} cookies")
+    dbg(f"abrir_ecac: {len(cookies_raw)} cookies | cnpj_alvo={cnpj_alvo!r}")
 
     fechar_chrome()
     time.sleep(2)
@@ -320,18 +433,62 @@ def abrir_ecac(cookies_raw: list):
 
     cookies_playwright = converter_cookies_para_playwright(cookies_raw)
 
-    with sync_playwright() as p:
-        dbg(f"Conectando CDP localhost:{PORTA_CDP}")
-        browser = p.chromium.connect_over_cdp(f"http://localhost:{PORTA_CDP}")
-        context = browser.contexts[0]
-        dbg(f"Injetando {len(cookies_playwright)} cookies...")
-        context.add_cookies(cookies_playwright)
-        page = context.pages[0]
-        dbg("Recarregando...")
-        page.reload(wait_until="domcontentloaded", timeout=60_000)
-        url_final = page.url
-        expirada  = "login" in url_final.lower()
-        dbg(f"URL final: {url_final} | expirada={expirada}")
+    # ── Injeta cookies e recarrega ────────────────────────────────────────────
+    # Playwright conecta, injeta e recarrega — isso é rápido e síncrono.
+    # Se há cnpj_alvo, a conexão permanece aberta em uma thread separada
+    # para o interceptador continuar funcionando enquanto o Chrome estiver aberto.
+
+    pw_instance = sync_playwright().start()
+    browser = pw_instance.chromium.connect_over_cdp(f"http://localhost:{PORTA_CDP}")
+    context = browser.contexts[0]
+
+    dbg(f"Injetando {len(cookies_playwright)} cookies...")
+    context.add_cookies(cookies_playwright)
+
+    page = context.pages[0]
+    dbg("Recarregando...")
+    page.reload(wait_until="domcontentloaded", timeout=60_000)
+    url_final = page.url
+    expirada  = "login" in url_final.lower()
+    dbg(f"URL final: {url_final} | expirada={expirada}")
+
+    if cnpj_alvo and not expirada:
+        # Instala o interceptador e mantém a conexão viva em background
+        instalar_interceptador_cnpj(page, cnpj_alvo, cookies_playwright)
+
+        def manter_conexao():
+            """Fica vivo enquanto o Chrome estiver aberto."""
+            dbg("manter_conexao: thread iniciada")
+            try:
+                # page.wait_for_event nunca resolve se o Chrome não fechar —
+                # usamos um loop simples verificando se o browser ainda está conectado
+                while True:
+                    try:
+                        # ping leve — lança exceção se o browser foi fechado
+                        _ = browser.contexts
+                        time.sleep(1)
+                    except Exception:
+                        dbg("manter_conexao: browser desconectado, encerrando thread")
+                        break
+            finally:
+                try:
+                    pw_instance.stop()
+                except Exception:
+                    pass
+            dbg("manter_conexao: thread encerrada")
+
+        threading.Thread(target=manter_conexao, daemon=True).start()
+        dbg(f"Interceptador de CNPJ {cnpj_alvo} ativo em background")
+    else:
+        # Sem cnpj_alvo: encerra a conexão Playwright imediatamente
+        try:
+            browser.close()
+        except Exception:
+            pass
+        try:
+            pw_instance.stop()
+        except Exception:
+            pass
 
     return processo, url_final, expirada
 
@@ -433,11 +590,11 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("eCAC — Acesso Rápido")
-        self.geometry("800x520")
-        self.minsize(640, 400)
-        self._abrindo   = False   # True enquanto abre sessão existente
-        self._renovando = None    # session_id sendo renovada (None = nenhuma)
-        self._vigia_token = 0     # cancela thread de vigia anterior
+        self.geometry("900x520")
+        self.minsize(700, 400)
+        self._abrindo     = False
+        self._renovando   = None
+        self._vigia_token = 0
 
         # ── Topo ──────────────────────────────────────────────────────────────
         topo = ctk.CTkFrame(self, fg_color="transparent")
@@ -522,7 +679,10 @@ class App(ctk.CTk):
                 self._status("Nenhuma sessão encontrada.")
                 return
             ativas = sum(1 for s in sessions if s.get("status") == "active")
-            self._status(f"{ativas}/{len(sessions)} sessões ativas  ·  atualizado {datetime.now():%H:%M:%S}")
+            self._status(
+                f"{ativas}/{len(sessions)} sessões ativas  ·  "
+                f"atualizado {datetime.now():%H:%M:%S}"
+            )
             for s in sessions:
                 self._criar_card(s)
 
@@ -550,26 +710,44 @@ class App(ctk.CTk):
             font=ctk.CTkFont(weight="bold"), width=80,
         ).grid(row=0, column=0, padx=(12, 4), pady=(10, 2), sticky="w")
 
-        # Nome + CNPJ
+        # Nome + CNPJ titular
         info = ctk.CTkFrame(card, fg_color="transparent")
         info.grid(row=0, column=1, padx=4, pady=(10, 2), sticky="w")
         ctk.CTkLabel(info, text=nome, font=ctk.CTkFont(weight="bold")).pack(anchor="w")
-        cnpj = s.get("cnpj") or ""
-        if cnpj:
-            ctk.CTkLabel(info, text=f"CNPJ {cnpj}",
-                         font=ctk.CTkFont(size=11), text_color="gray60").pack(anchor="w")
+        cnpj_titular = s.get("cnpj") or ""
+        if cnpj_titular:
+            ctk.CTkLabel(
+                info, text=f"CNPJ titular: {cnpj_titular}",
+                font=ctk.CTkFont(size=11), text_color="gray60",
+            ).pack(anchor="w")
+
+        # Campo CNPJ alvo
+        cnpj_frame = ctk.CTkFrame(card, fg_color="transparent")
+        cnpj_frame.grid(row=0, column=2, padx=(4, 8), pady=(10, 2), sticky="w")
+        ctk.CTkLabel(
+            cnpj_frame, text="CNPJ p/ abrir:",
+            font=ctk.CTkFont(size=11), text_color="gray60",
+        ).pack(anchor="w")
+        cnpj_entry = ctk.CTkEntry(
+            cnpj_frame, width=150, placeholder_text="00.000.000/0001-00"
+        )
+        cnpj_entry.pack(anchor="w")
 
         # Datas
         datas = ctk.CTkFrame(card, fg_color="transparent")
-        datas.grid(row=0, column=2, padx=(4, 12), pady=(10, 2), sticky="e")
-        ctk.CTkLabel(datas, text=f"Login: {formatar_data(s.get('logged_in_at'))}",
-                     font=ctk.CTkFont(size=11), text_color="gray60").pack(anchor="e")
-        ctk.CTkLabel(datas, text=f"Uso:   {formatar_data(s.get('last_used_at'))}",
-                     font=ctk.CTkFont(size=11), text_color="gray60").pack(anchor="e")
+        datas.grid(row=0, column=3, padx=(4, 12), pady=(10, 2), sticky="e")
+        ctk.CTkLabel(
+            datas, text=f"Login: {formatar_data(s.get('logged_in_at'))}",
+            font=ctk.CTkFont(size=11), text_color="gray60",
+        ).pack(anchor="e")
+        ctk.CTkLabel(
+            datas, text=f"Uso:   {formatar_data(s.get('last_used_at'))}",
+            font=ctk.CTkFont(size=11), text_color="gray60",
+        ).pack(anchor="e")
 
         # Botões
         btns = ctk.CTkFrame(card, fg_color="transparent")
-        btns.grid(row=0, column=3, padx=(4, 12), pady=10)
+        btns.grid(row=0, column=4, padx=(4, 12), pady=10)
 
         ctk.CTkButton(
             btns,
@@ -578,7 +756,9 @@ class App(ctk.CTk):
             fg_color=COR_ATIVA if ativa else "gray40",
             hover_color="#24804a" if ativa else "gray40",
             state="normal" if ativa else "disabled",
-            command=lambda _sid=sid, _nome=nome: self._abrir(_sid, _nome),
+            command=lambda _sid=sid, _nome=nome, _e=cnpj_entry: self._abrir(
+                _sid, _nome, _e.get().strip() or None
+            ),
         ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
@@ -587,7 +767,9 @@ class App(ctk.CTk):
             width=100,
             fg_color=COR_RENOVAR,
             hover_color="#145085",
-            command=lambda _sid=sid, _nome=nome, _s=s: self._iniciar_renovacao(_sid, _nome, _s),
+            command=lambda _sid=sid, _nome=nome, _s=s: self._iniciar_renovacao(
+                _sid, _nome, _s
+            ),
         ).pack(side="left")
 
         # Erro (se inativa)
@@ -596,22 +778,29 @@ class App(ctk.CTk):
             ctk.CTkLabel(
                 card, text=erro_msg, text_color=COR_INATIVA,
                 font=ctk.CTkFont(size=11), wraplength=580, justify="left",
-            ).grid(row=1, column=0, columnspan=4, padx=12, pady=(0, 6), sticky="w")
+            ).grid(row=1, column=0, columnspan=5, padx=12, pady=(0, 6), sticky="w")
 
     # ── Abrir sessão existente ────────────────────────────────────────────────
 
-    def _abrir(self, session_id, nome: str):
+    def _abrir(self, session_id, nome: str, cnpj_alvo: str | None):
         if self._abrindo or self._renovando is not None:
             self._status("Aguarde a operação atual terminar.")
             return
         self._abrindo = True
-        self._status(f"Buscando cookies de '{nome}'...")
+
+        if cnpj_alvo:
+            self._status(
+                f"Abrindo '{nome}' com CNPJ {cnpj_alvo} "
+                f"— troca automática ativa a cada ação no portal..."
+            )
+        else:
+            self._status(f"Buscando cookies de '{nome}'...")
 
         def trabalho():
             data    = buscar_session(session_id)
             cookies = data.get("cookies", [])
             dbg(f"Cookies para '{nome}': {len(cookies)}")
-            return abrir_ecac(cookies)
+            return abrir_ecac(cookies, cnpj_alvo=cnpj_alvo)
 
         def concluir(res, erro):
             self._abrindo = False
@@ -619,11 +808,20 @@ class App(ctk.CTk):
                 self._status(f"Erro: {erro}")
                 messagebox.showerror("Erro ao abrir", str(erro))
                 return
+
             _, url_final, expirada = res
+
             if expirada:
                 self._status(f"⚠ Sessão '{nome}' expirada — redirecionou para login.")
-                messagebox.showwarning("Sessão expirada",
-                                       f"A sessão '{nome}' expirou.\nUse o botão Renovar.")
+                messagebox.showwarning(
+                    "Sessão expirada",
+                    f"A sessão '{nome}' expirou.\nUse o botão Renovar.",
+                )
+            elif cnpj_alvo:
+                self._status(
+                    f"✓ Chrome aberto com '{nome}' — CNPJ {cnpj_alvo} será aplicado "
+                    f"automaticamente a cada ação no portal (invisível ao usuário)"
+                )
             else:
                 self._status(f"✓ Chrome aberto com a sessão '{nome}' — {url_final}")
 
@@ -636,7 +834,6 @@ class App(ctk.CTk):
             self._status("Aguarde a operação atual terminar.")
             return
 
-        # Pede senha
         dlg = DialogSenha(self, nome)
         senha = dlg.result
         if not senha:
@@ -659,8 +856,7 @@ class App(ctk.CTk):
                 messagebox.showerror("Erro", str(err))
                 return
             self._status(
-                f"Chrome aberto! Faça login com o certificado de '{nome}' "
-                f"(resolva o captcha e selecione o certificado). "
+                f"Chrome aberto! Faça login com o certificado de '{nome}'. "
                 f"O app detecta sozinho quando o login terminar."
             )
             messagebox.showinfo(
@@ -668,7 +864,8 @@ class App(ctk.CTk):
                 f"O Chrome foi aberto na página de login do eCAC.\n\n"
                 f"1. Resolva o captcha\n"
                 f"2. Selecione o certificado: {nome}\n\n"
-                f"Quando chegar no portal (/ecac) o app captura e envia os cookies automaticamente.",
+                f"Quando chegar no portal (/ecac) o app captura e envia "
+                f"os cookies automaticamente.",
             )
             self._iniciar_vigia(session_id, nome)
 
@@ -703,7 +900,10 @@ class App(ctk.CTk):
         if self._renovando is None:
             return
         self._renovando = None
-        self._status("Chrome fechado antes de completar o login. Clique em Renovar para tentar de novo.")
+        self._status(
+            "Chrome fechado antes de completar o login. "
+            "Clique em Renovar para tentar de novo."
+        )
 
     def _capturar_e_enviar(self, session_id, nome: str):
         """Chamado quando o login é detectado: extrai cookies e envia para a API."""
@@ -711,7 +911,6 @@ class App(ctk.CTk):
             return
         self._status(f"Login detectado! Capturando cookies de '{nome}'...")
 
-        # Aguarda um pouco para os cookies se estabilizarem
         time.sleep(3)
 
         def capturar():
@@ -724,7 +923,7 @@ class App(ctk.CTk):
 
         def concluido(res, err):
             self._renovando = None
-            self._vigia_token += 1  # cancela vigia
+            self._vigia_token += 1
 
             if err:
                 self._status(f"Erro ao capturar/enviar cookies: {err}")
@@ -737,7 +936,6 @@ class App(ctk.CTk):
                 f"A sessão '{nome}' foi renovada com sucesso!\n"
                 f"Os cookies foram enviados para o servidor.",
             )
-            # Recarrega a lista
             self._carregar()
 
         self._em_thread(capturar, concluido)

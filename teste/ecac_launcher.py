@@ -16,6 +16,7 @@ disparar automaticamente um POST de troca de CNPJ — invisível ao usuário.
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import threading
@@ -28,9 +29,9 @@ import customtkinter as ctk
 from tkinter import messagebox
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FLAG DE AMBIENTE — muda aqui antes de compilar
+# Detecção automática de SO — não precisa mais mudar manualmente
 # ══════════════════════════════════════════════════════════════════════════════
-MODO_WINDOWS = False   # False = Linux (dev) | True = Windows (produção)
+MODO_WINDOWS = platform.system() == "Windows"
 DEBUG        = True    # False = sem prints de debug (use False ao compilar)
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -348,44 +349,38 @@ def _trocar_cnpj_com_token(token: str, cnpj: str, cookies_playwright: list) -> N
 
 def instalar_interceptador_cnpj(page, cnpj: str, cookies_playwright: list) -> None:
     """
-    Instala um route handler no Playwright que:
-      1. Deixa todos os requests passarem normalmente
-      2. Após cada resposta do hCaptcha (/getcaptcha/), extrai o
-         generated_pass_UUID e dispara a troca de CNPJ em background
+    Intercepta SOMENTE o endpoint getcaptcha do hCaptcha.
+    Ao receber o token P1_..., faz a troca de CNPJ de forma SÍNCRONA antes
+    de devolver a resposta ao browser — garantindo que o CNPJ já está certo
+    quando o portal processar a ação do usuário.
 
-    O usuário não vê nada — tudo acontece na camada de rede.
-    A troca é disparada a cada token novo, garantindo que o estado
-    server-side do eCAC sempre aponte para o CNPJ correto.
+    Não registra rota para nada mais: checksiteconfig, hcaptcha.html e todo
+    o restante passam direto pelo Chrome sem toque algum.
     """
     sitekey = ECAC_HCAPTCHA_SITEKEY
     dbg(f"instalar_interceptador_cnpj: CNPJ={cnpj} sitekey={sitekey}")
 
-    def handle_route(route, request):
-        # Deixa o request original seguir e captura a resposta
+    def handle_getcaptcha(route, request):
+        # Deixa o request ir ao servidor e captura a resposta
         response = route.fetch()
-
-        # Só processa respostas do endpoint de resolução do hCaptcha
-        if sitekey in request.url and "getcaptcha" in request.url:
-            try:
-                body = response.json()
-                token = body.get("generated_pass_UUID") or body.get("pass")
-                if token and isinstance(token, str) and token.startswith("P1_"):
-                    dbg(f"interceptador: token capturado ({token[:30]}...) — disparando troca CNPJ")
-                    threading.Thread(
-                        target=_trocar_cnpj_com_token,
-                        args=(token, cnpj, cookies_playwright),
-                        daemon=True,
-                    ).start()
-                else:
-                    dbg(f"interceptador: resposta hCaptcha sem token válido: {str(body)[:80]}")
-            except Exception as e:
-                dbg(f"interceptador: erro ao processar resposta hCaptcha: {e}")
-
+        try:
+            body = response.json()
+            token = body.get("generated_pass_UUID") or body.get("pass")
+            if token and isinstance(token, str) and token.startswith("P1_"):
+                dbg(f"interceptador: token ({token[:30]}...) — trocando CNPJ ANTES de responder")
+                # Síncrono: bloqueia até a troca completar, DEPOIS libera a resposta
+                _trocar_cnpj_com_token(token, cnpj, cookies_playwright)
+                dbg("interceptador: troca concluída — liberando resposta para o browser")
+            else:
+                dbg(f"interceptador: getcaptcha sem token P1_: {str(body)[:120]}")
+        except Exception as e:
+            dbg(f"interceptador: erro: {e}")
+        # Devolve a resposta original ao browser (com ou sem troca)
         route.fulfill(response=response)
 
-    # Intercepta todas as URLs (filtramos dentro do handler)
-    page.route("**/*", handle_route)
-    dbg("interceptador_cnpj instalado")
+    # Intercepta APENAS o endpoint de resolução do hCaptcha — nada mais
+    page.route(f"**/getcaptcha/{sitekey}**", handle_getcaptcha)
+    dbg("interceptador_cnpj instalado (route síncrono, só getcaptcha)")
 
 
 # ── Abrir eCAC com cookies da API ─────────────────────────────────────────────
@@ -460,21 +455,24 @@ def abrir_ecac(cookies_raw: list, cnpj_alvo: str | None = None):
             """Fica vivo enquanto o Chrome estiver aberto."""
             dbg("manter_conexao: thread iniciada")
             try:
-                # page.wait_for_event nunca resolve se o Chrome não fechar —
-                # usamos um loop simples verificando se o browser ainda está conectado
                 while True:
                     try:
-                        # ping leve — lança exceção se o browser foi fechado
                         _ = browser.contexts
                         time.sleep(1)
                     except Exception:
                         dbg("manter_conexao: browser desconectado, encerrando thread")
                         break
+            except Exception as e:
+                dbg(f"manter_conexao: exceção inesperada: {e}")
             finally:
                 try:
                     pw_instance.stop()
                 except Exception:
                     pass
+                # Suprime o EPIPE do Node.js que aparece no stderr quando o
+                # Playwright driver tenta escrever após o Chrome fechar
+                import sys
+                sys.stderr = open(os.devnull, "w")
             dbg("manter_conexao: thread encerrada")
 
         threading.Thread(target=manter_conexao, daemon=True).start()

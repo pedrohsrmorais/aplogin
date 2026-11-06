@@ -1,0 +1,220 @@
+"""
+main.py
+=======
+API de sessões da Receita Federal (página "Minhas Autorizações de Acesso").
+
+Fluxo:
+  1. De manhã o operador loga nos 9 certificados pelo app desktop, que envia
+     cookies + storage de cada login:              POST /api/sessions/{id}/cookies
+  2. O app mostra quais sessões estão ativas:      GET  /api/sessions
+     e pode verificar agora (abre a página):       POST /api/sessions/{id}/status · POST /api/sessions/status
+  3. Consulta: "o CNPJ X existe em alguma base?"   GET  /api/cnpj/{cnpj}
+  Lista "Recebidas" de um certificado:             GET  /api/sessions/{id}/recebidas
+
+Toda rota (menos /api/health) exige o header x-api-secret.
+"""
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from . import certificados, config, consulta, cookies, navegador, session_status, store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logger = logging.getLogger("api")
+
+
+# ── Ciclo de vida ─────────────────────────────────────────────────────────────
+
+async def _keepalive():
+    """Abre a página com cada sessão ativa de tempos em tempos: mantém a sessão viva
+    no servidor da Receita e detecta cedo as que caíram."""
+    while True:
+        await asyncio.sleep(config.KEEPALIVE_INTERVALO_S)
+        try:
+            resultado = await session_status.verificar_todas(so_ativas=True)
+            if resultado:
+                logger.info("[keepalive] " + " | ".join(f"{i}: {s.get('status')}" for i, s in resultado.items()))
+        except Exception:
+            logger.exception("[keepalive] falha na rodada")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not config.API_SECRET:
+        raise RuntimeError("Defina a variável de ambiente API_SECRET (header x-api-secret).")
+    store.preparar_diretorios()
+    await navegador.iniciar()
+    logger.info(f"Navegador pronto | {len(certificados.listar())} certificados | página: {config.URL_AUTORIZACOES}")
+    tarefa = asyncio.create_task(_keepalive()) if config.KEEPALIVE_INTERVALO_S > 0 else None
+    try:
+        yield
+    finally:
+        if tarefa:
+            tarefa.cancel()
+        await navegador.encerrar()
+
+
+app = FastAPI(title="Receita Sessions API", version="2.0.0", lifespan=lifespan)
+
+
+@app.exception_handler(HTTPException)
+async def _http_erro(_req: Request, exc: HTTPException):
+    return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code)
+
+
+def autenticar(x_api_secret: str | None = Header(default=None)):
+    if not x_api_secret:
+        raise HTTPException(401, "Header 'x-api-secret' ausente")
+    if x_api_secret != config.API_SECRET:
+        raise HTTPException(401, "Secret inválido")
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _certificado(chave: str) -> dict:
+    cert = certificados.obter(chave)
+    if not cert:
+        raise HTTPException(404, f"Certificado '{chave}' não encontrado (use id 1–9, CNPJ ou profile_key)")
+    return cert
+
+
+def _resumo(cert: dict, sessao: dict) -> dict:
+    """Sessão sem cookies/storage: o que o app e os clientes precisam ver."""
+    return {
+        "certificado":     certificados.identificacao(cert),
+        "status":          sessao.get("status", "sem_login"),
+        "ativa":           sessao.get("status") == "active",
+        "motivo":          sessao.get("motivo"),
+        "logged_in_at":    sessao.get("logged_in_at"),
+        "last_check_at":   sessao.get("last_check_at"),
+        "total_recebidas": sessao.get("total_recebidas", 0),
+        "titular_cnpj":    certificados.formatar_documento(sessao["titular_cnpj"]) if sessao.get("titular_cnpj") else None,
+        "ultimo_erro":     sessao.get("ultimo_erro"),
+    }
+
+
+# ── Rotas ─────────────────────────────────────────────────────────────────────
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "status": "online", "timestamp": store.agora_iso()}
+
+
+@app.get("/api/certificados", dependencies=[Depends(autenticar)])
+async def listar_certificados():
+    certs = [certificados.identificacao(c) for c in certificados.listar()]
+    return {"ok": True, "total": len(certs), "certificados": certs}
+
+
+@app.get("/api/sessions", dependencies=[Depends(autenticar)])
+async def listar_sessions():
+    """Status salvo de cada sessão (não abre a página — para isso use POST .../status)."""
+    sessoes = [_resumo(c, store.ler(c["id"])) for c in certificados.listar()]
+    return {"ok": True, "total": len(sessoes), "ativas": sum(s["ativa"] for s in sessoes), "sessions": sessoes}
+
+
+@app.post("/api/sessions/status", dependencies=[Depends(autenticar)])
+async def verificar_todas():
+    resultado = await session_status.verificar_todas()
+    sessoes = [_resumo(certificados.obter(i), s) for i, s in resultado.items()]
+    return {"ok": True, "total": len(sessoes), "ativas": sum(s["ativa"] for s in sessoes), "sessions": sessoes}
+
+
+@app.get("/api/sessions/{chave}", dependencies=[Depends(autenticar)])
+async def obter_session(chave: str):
+    cert = _certificado(chave)
+    return {"ok": True, **_resumo(cert, store.ler(cert["id"]))}
+
+
+@app.post("/api/sessions/{chave}/status", dependencies=[Depends(autenticar)])
+async def verificar_session(chave: str):
+    """session_status: abre a página com a sessão e diz se está ativa (tem CNPJ em 'Recebidas')."""
+    cert = _certificado(chave)
+    sessao = await session_status.verificar(cert["id"])
+    return {"ok": True, **_resumo(cert, sessao)}
+
+
+class LoginEnviado(BaseModel):
+    cookies:         list[dict[str, Any]] = Field(..., min_length=1)
+    origin:          str | None = None              # ex.: https://servicos.receitafederal.gov.br
+    local_storage:   dict[str, Any] | None = None
+    session_storage: dict[str, Any] | None = None
+    user_agent:      str | None = None
+    titular_cnpj:    str | None = None              # CNPJ que o app leu no cabeçalho da página
+    url:             str | None = None
+    verificar:       bool = True                    # já abre a página e devolve o status
+
+
+@app.post("/api/sessions/{chave}/cookies", dependencies=[Depends(autenticar)])
+async def receber_login(chave: str, corpo: LoginEnviado):
+    """Recebe o login feito no app desktop e salva como a sessão do certificado."""
+    cert = _certificado(chave)
+    lista = cookies.normalizar(corpo.cookies)
+    if not lista:
+        raise HTTPException(400, "Nenhum cookie válido (esperado: name/value/domain ou nome/valor/dominio)")
+
+    titular = certificados.so_digitos(corpo.titular_cnpj) or None
+    esperado = certificados.so_digitos(cert.get("cnpj"))
+    if titular and esperado and titular != esperado:
+        raise HTTPException(409, f"O login enviado é do CNPJ {certificados.formatar_documento(titular)}, "
+                                 f"mas o certificado {cert['nome']} é {certificados.formatar_documento(esperado)}")
+
+    agora = store.agora_iso()
+    sessao = {
+        "id":              cert["id"],
+        "status":          "active",
+        "motivo":          "login recebido — ainda não verificado",
+        "logged_in_at":    agora,
+        "last_check_at":   None,
+        "cookies":         lista,
+        "origin":          corpo.origin,
+        "local_storage":   {k: str(v) for k, v in (corpo.local_storage or {}).items()},
+        "session_storage": {k: str(v) for k, v in (corpo.session_storage or {}).items()},
+        "user_agent":      corpo.user_agent,
+        "titular_cnpj":    titular,
+        "login_url":       corpo.url,
+        "recebidas":       [],
+        "total_recebidas": 0,
+    }
+    store.gravar(cert["id"], sessao)
+    logger.info(f"[session {cert['id']} {cert['nome']}] login recebido | {len(lista)} cookies")
+
+    if corpo.verificar:
+        sessao = await session_status.verificar(cert["id"])
+    return {"ok": True, "total_cookies": len(lista), **_resumo(cert, sessao)}
+
+
+@app.get("/api/sessions/{chave}/recebidas", dependencies=[Depends(autenticar)])
+async def recebidas(chave: str, atualizar: bool = True):
+    """CNPJs/CPFs da aba 'Recebidas' do certificado. atualizar=false devolve a última leitura."""
+    cert = _certificado(chave)
+    sessao = await session_status.verificar(cert["id"]) if atualizar else store.ler(cert["id"])
+    return {
+        "ok":        sessao.get("status") == "active",
+        **_resumo(cert, sessao),
+        "recebidas": sessao.get("recebidas") or [],
+    }
+
+
+@app.get("/api/sessions/{chave}/html", dependencies=[Depends(autenticar)], response_class=HTMLResponse)
+async def html(chave: str):
+    """HTML da última leitura da página (para depurar os seletores)."""
+    cert = _certificado(chave)
+    conteudo = store.ler_html(cert["id"])
+    if conteudo is None:
+        raise HTTPException(404, "Nenhuma leitura feita ainda para este certificado")
+    return HTMLResponse(conteudo)
+
+
+@app.get("/api/cnpj/{documento}", dependencies=[Depends(autenticar)])
+async def consultar_cnpj(documento: str, forcar: bool = False):
+    """Procura o CNPJ (ou CPF) nas autorizações recebidas de todos os certificados."""
+    if len(certificados.so_digitos(documento)) not in (11, 14):
+        raise HTTPException(400, "Informe um CNPJ (14 dígitos) ou CPF (11 dígitos)")
+    return await consulta.consultar(documento, forcar=forcar)

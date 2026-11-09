@@ -29,6 +29,8 @@ Rodar:   python receita_app.py          (pip install -r requirements.txt)
 Gerar:   build_exe.bat                  (Windows → entrega\receita_app.exe)
 """
 
+import hashlib
+import hmac
 import json
 import os
 import platform
@@ -73,15 +75,34 @@ def ler_env(arquivo: Path) -> dict:
     return valores
 
 
+CHAVES_CONFIG = ("API_URL", "API_SECRET", "SECRET_LOGIN", "SECRET_LOGIN_SHA256", "ULTIMO_USUARIO")
+
+
 def _carregar_config() -> dict:
-    cfg = {"API_URL": API_URL_PADRAO, "API_SECRET": ""}
-    for fonte in (ler_env(ENV_EMBUTIDO), ler_env(ENV_LOCAL),
-                  {k: os.environ[k] for k in ("API_URL", "API_SECRET") if os.environ.get(k)}):
-        cfg.update({k: v for k, v in fonte.items() if k in cfg and v})
+    cfg = {"API_URL": API_URL_PADRAO, "API_SECRET": "", "SECRET_LOGIN": "", "SECRET_LOGIN_SHA256": "",
+           "ULTIMO_USUARIO": ""}
+    ambiente = {k: os.environ[k] for k in CHAVES_CONFIG if os.environ.get(k)}
+    for fonte in (ler_env(ENV_EMBUTIDO), ler_env(ENV_LOCAL), ambiente):
+        cfg.update({k.upper(): v for k, v in fonte.items() if k.upper() in cfg and v})   # secret_login = SECRET_LOGIN
     url = cfg["API_URL"].rstrip("/")
     if "://" not in url:
         url = "http://" + url          # aceita "192.168.1.100:3068"
-    return {"api_url": url, "api_secret": cfg["API_SECRET"]}
+    return {"api_url": url, "api_secret": cfg["API_SECRET"], "secret_login": cfg["SECRET_LOGIN"],
+            "secret_login_sha256": cfg["SECRET_LOGIN_SHA256"].lower(), "ultimo_usuario": cfg["ULTIMO_USUARIO"]}
+
+
+def login_configurado() -> bool:
+    return bool(CONFIG["secret_login"] or CONFIG["secret_login_sha256"])
+
+
+def secret_login_ok(valor: str) -> bool:
+    """Confere o SECRET_LOGIN. No .exe vai só o hash (SHA-256), não o secret em texto."""
+    valor = valor or ""
+    if CONFIG["secret_login"]:
+        return hmac.compare_digest(valor, CONFIG["secret_login"])
+    if CONFIG["secret_login_sha256"]:
+        return hmac.compare_digest(hashlib.sha256(valor.encode()).hexdigest(), CONFIG["secret_login_sha256"])
+    return False
 
 
 def salvar_env_local(chave: str, valor: str):
@@ -131,6 +152,7 @@ def so_digitos(v) -> str:
 class Api:
     def __init__(self, url: str, secret: str):
         self.url, self.secret = url, secret
+        self.cliente = CLIENTE
 
     def _req(self, metodo: str, caminho: str, timeout: float = 30, **kw) -> dict:
         try:
@@ -169,12 +191,19 @@ class Api:
         return self._req("GET", f"/sessions/{session_id}/credenciais", timeout=15)
 
     def criar_jobs(self, documentos: list[str], forcar: bool) -> dict:
-        return self._req("POST", "/cnpj/jobs", json={"cnpjs": documentos, "forcar": forcar, "cliente": CLIENTE},
+        return self._req("POST", "/cnpj/jobs", json={"cnpjs": documentos, "forcar": forcar, "cliente": self.cliente},
                          timeout=60)
 
     def jobs(self, ids: list[str] | None = None, limite: int = 500) -> dict:
         params = {"ids": ",".join(ids)} if ids else {"limite": limite}
         return self._req("GET", "/cnpj/jobs", params=params, timeout=15)
+
+    def criar_leituras(self, session_ids: list[int]) -> dict:
+        return self._req("POST", "/leituras", json={"sessoes": [str(i) for i in session_ids],
+                                                     "cliente": self.cliente}, timeout=30)
+
+    def health(self) -> dict:
+        return self._req("GET", "/health", timeout=8)
 
     def limpar_jobs(self) -> dict:
         return self._req("DELETE", "/cnpj/jobs/concluidos", timeout=15)
@@ -464,10 +493,15 @@ def rotulo_job(j: dict) -> tuple[str, str]:
     if j["status"] == "fila":
         return f"Na fila (#{j.get('posicao') or '?'})", "neutro"
     if j["status"] == "rodando":
-        return f"Buscando… {j.get('etapa') or ''}".strip(), "rodando"
+        verbo = "Lendo" if j.get("tipo") == "leitura" else "Buscando"
+        return f"{verbo}… {j.get('etapa') or ''}".strip(), "rodando"
     if j["status"] == "erro":
         return "Erro", "ruim"
     r = j.get("resultado") or {}
+    if j.get("tipo") == "leitura":
+        if r.get("ativa"):
+            return f"✓ {r.get('total_recebidas', 0)} CNPJs lidos", "ok"
+        return "✗ " + ("Sem login" if r.get("status_sessao") == "sem_login" else "Sessão inativa"), "ruim"
     if r.get("encontrado"):
         return "✓ Encontrado" + ("" if r.get("completo") else " (parcial)"), "ok"
     return "✗ Não encontrado" + ("" if r.get("completo") else " (parcial)"), "ruim"
@@ -479,12 +513,128 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 
 # ── Interface ─────────────────────────────────────────────────────────────────
 
+PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA]
+RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras"}
+
+
+def saudacao(nome: str) -> str:
+    h = datetime.now().hour
+    return f"{'Bom dia' if h < 12 else 'Boa tarde' if h < 18 else 'Boa noite'}, {nome}!"
+
+
+def centralizar(janela, pai, largura: int, altura: int):
+    """Abre o diálogo no meio da janela do app."""
+    pai.update_idletasks()
+    x = pai.winfo_rootx() + max(0, (pai.winfo_width() - largura) // 2)
+    y = pai.winfo_rooty() + max(0, (pai.winfo_height() - altura) // 3)
+    janela.geometry(f"{largura}x{altura}+{x}+{y}")
+
+
+class DialogEntrar(ctk.CTkToplevel):
+    """Entrada do app: nome + SECRET_LOGIN. Pedido toda vez que o app abre."""
+
+    def __init__(self, pai, nome_inicial: str = ""):
+        super().__init__(pai)
+        self.title("Entrar")
+        centralizar(self, pai, 380, 290)
+        self.resizable(False, False)
+        self.transient(pai)
+        self.resultado = None
+        ctk.CTkLabel(self, text="Sessões da Receita Federal", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(18, 2))
+        ctk.CTkLabel(self, text="Informe seu nome e o secret para usar o app.", text_color="gray60").pack()
+        self._nome = ctk.CTkEntry(self, width=280, placeholder_text="Seu nome")
+        self._nome.pack(pady=(16, 6))
+        if nome_inicial:
+            self._nome.insert(0, nome_inicial)
+        self._secret = ctk.CTkEntry(self, width=280, placeholder_text="Secret", show="•")
+        self._secret.pack(pady=6)
+        self._erro = ctk.CTkLabel(self, text="", text_color=COR_INATIVA)
+        self._erro.pack()
+        ctk.CTkButton(self, text="Entrar", width=280, command=self._entrar).pack(pady=(4, 12))
+        for campo in (self._nome, self._secret):
+            campo.bind("<Return>", lambda _e: self._entrar())
+        self.after(100, lambda: (self.grab_set(), (self._secret if nome_inicial else self._nome).focus_set()))
+
+    def _entrar(self):
+        nome = " ".join(self._nome.get().split())
+        if not nome:
+            self._erro.configure(text="Digite seu nome.")
+            return
+        if not login_configurado():
+            self._erro.configure(text="SECRET_LOGIN não configurado no .env do app.")
+            return
+        if not secret_login_ok(self._secret.get()):
+            self._secret.delete(0, "end")
+            self._erro.configure(text="Secret incorreto.")
+            return
+        self.resultado = nome
+        self.grab_release()
+        self.destroy()
+
+
+class DialogLeitura(ctk.CTkToplevel):
+    """'Buscar todos os CNPJs': escolhe os certificados cuja aba Recebidas será lida inteira."""
+
+    def __init__(self, pai, sessions: list[dict]):
+        super().__init__(pai)
+        self.title("Buscar todos os CNPJs")
+        centralizar(self, pai, 460, 520)
+        self.transient(pai)
+        self.resultado = None
+        ctk.CTkLabel(self, text="Buscar todos os CNPJs", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(16, 2))
+        ctk.CTkLabel(self, wraplength=410, justify="left", text_color="gray60", text=(
+            "A API entra em cada certificado marcado e lê a aba Recebidas inteira (todos os CNPJs/CPFs, "
+            "validade e situação). O resultado vai para a aba CNPJs. Cada certificado vira um job na Fila.")).pack(padx=20)
+        self._todas = ctk.CTkCheckBox(self, text="Buscar de todas as sessões", command=self._ao_marcar_todas,
+                                      font=ctk.CTkFont(weight="bold"))
+        self._todas.pack(anchor="w", padx=24, pady=(14, 6))
+        lista = ctk.CTkScrollableFrame(self, height=250)
+        lista.pack(fill="both", expand=True, padx=20)
+        self._caixas = []
+        for s in sessions:
+            cert = s["certificado"]
+            tem_login = s["status"] != "sem_login"
+            rotulo = f"{cert['id']}. {cert['nome']}  —  " + (
+                "ativa" if s["ativa"] else "inativa" if tem_login else "sem login")
+            caixa = ctk.CTkCheckBox(lista, text=rotulo)
+            caixa.pack(anchor="w", pady=3)
+            self._caixas.append((cert, caixa, tem_login))
+        self._erro = ctk.CTkLabel(self, text="", text_color=COR_INATIVA)
+        self._erro.pack()
+        botoes = ctk.CTkFrame(self, fg_color="transparent")
+        botoes.pack(pady=(4, 14))
+        ctk.CTkButton(botoes, text="Buscar", width=150, fg_color=COR_ATIVA, hover_color="#24804a",
+                      command=self._ok).pack(side="left", padx=6)
+        ctk.CTkButton(botoes, text="Cancelar", width=110, fg_color="gray40", hover_color="gray30",
+                      command=self.destroy).pack(side="left", padx=6)
+        self._todas.select()
+        self._ao_marcar_todas()
+        self.after(100, self.grab_set)
+
+    def _ao_marcar_todas(self):
+        todas = bool(self._todas.get())
+        for _cert, caixa, tem_login in self._caixas:
+            if todas:
+                caixa.select() if tem_login else caixa.deselect()
+                caixa.configure(state="disabled")
+            else:
+                caixa.configure(state="normal" if tem_login else "disabled")
+
+    def _ok(self):
+        ids = [cert["id"] for cert, caixa, _ in self._caixas if caixa.get()]
+        if not ids:
+            self._erro.configure(text="Marque pelo menos um certificado com login.")
+            return
+        self.resultado = ids
+        self.destroy()
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(f"Receita — Sessões dos certificados  ·  API {CONFIG['api_url']}")
-        self.geometry("1180x760")
-        self.minsize(900, 560)
+        self.title(f"Receita — Sessões e CNPJs  ·  API {CONFIG['api_url']}")
+        self.geometry("1280x780")
+        self.minsize(1000, 600)
         self._ocupado    = False
         self._login      = None          # ChromeLogin em andamento
         self._login_cert = None
@@ -494,64 +644,168 @@ class App(ctk.CTk):
         self._espelho    = []            # GET /api/cnpjs
         self._espelho_ts = 0.0
         self._espelho_sujo = True
-        self._minhas     = {}            # job_id → job (buscas pedidas por este app, aba Procurar)
+        self._minhas     = {}            # job_id → job pedido por este app (buscas e leituras)
         self._consultando_fila = False
         self._filtro_after = None
+        self._usuario    = None          # nome de quem entrou (None = app bloqueado)
+        self._aba        = ABA_SESSOES
 
-        topo = ctk.CTkFrame(self, fg_color="transparent")
-        topo.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(topo, text="Sessões da Receita Federal",
-                     font=ctk.CTkFont(size=18, weight="bold")).pack(side="left")
-        ctk.CTkButton(topo, text="⚙ Secret", width=80, fg_color="gray40", hover_color="gray30",
-                      command=lambda: self.pedir_secret("Informe o API_SECRET da API.")).pack(side="right")
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
-        # Barra do login: fica fora das abas para o "Capturar sessão" estar sempre à mão
-        barra = ctk.CTkFrame(self)
-        barra.pack(fill="x", padx=16, pady=(8, 0))
-        self._login_info = ctk.CTkLabel(barra, text="Nenhum login em andamento.", anchor="w", text_color="gray55")
-        self._login_info.pack(side="left", fill="x", expand=True, padx=12, pady=8)
-        self._btn_cancelar = ctk.CTkButton(barra, text="Cancelar", width=90, fg_color=COR_DESATIVADO,
-                                           hover_color="gray30", state="disabled", command=self.cancelar_login)
-        self._btn_cancelar.pack(side="right", padx=(6, 12))
-        self._btn_capturar = ctk.CTkButton(barra, text="Capturar sessão", width=150, fg_color=COR_DESATIVADO,
-                                           hover_color="#24804a", state="disabled", command=self.capturar_sessao)
-        self._btn_capturar.pack(side="right")
+        # ── Topo: saudação + Secret ──
+        topo = ctk.CTkFrame(self, height=58, corner_radius=0)
+        topo.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._saudacao = ctk.CTkLabel(topo, text="🔒 Entre com o secret para usar o app",
+                                      font=ctk.CTkFont(size=18, weight="bold"))
+        self._saudacao.pack(side="left", padx=20, pady=12)
+        ctk.CTkButton(topo, text="🔑 Secret", width=110, fg_color="gray40", hover_color="gray30",
+                      command=self.entrar).pack(side="right", padx=16)
 
-        self._abas = ctk.CTkTabview(self, command=self._ao_trocar_aba)
-        try:
-            self._abas._segmented_button.configure(font=ctk.CTkFont(size=14, weight="bold"))
-        except Exception:
-            pass   # aparência apenas
-        self._abas.pack(fill="both", expand=True, padx=16, pady=(4, 0))
+        # ── Painel lateral ──
+        lateral = ctk.CTkFrame(self, width=210, corner_radius=0)
+        lateral.grid(row=1, column=0, sticky="ns")
+        lateral.grid_propagate(False)
+        ctk.CTkLabel(lateral, text="Receita Federal", font=ctk.CTkFont(size=16, weight="bold")).pack(
+            anchor="w", padx=18, pady=(18, 0))
+        ctk.CTkLabel(lateral, text="Sessões e CNPJs", text_color="gray60").pack(anchor="w", padx=18, pady=(0, 14))
+        self._nav = {}
+        for nome in PAGINAS:
+            b = ctk.CTkButton(lateral, text=nome, anchor="w", height=38, corner_radius=8,
+                              font=ctk.CTkFont(size=14), fg_color="transparent",
+                              text_color=("gray10", "gray90"), hover_color=("gray75", "gray25"),
+                              command=lambda n=nome: self.mostrar(n))
+            b.pack(fill="x", padx=10, pady=2)
+            self._nav[nome] = b
+        self._api_info = ctk.CTkLabel(lateral, text=f"API\n{CONFIG['api_url']}", justify="left",
+                                      text_color="gray55", font=ctk.CTkFont(size=11), wraplength=180)
+        self._api_info.pack(side="bottom", anchor="w", padx=18, pady=14)
+
+        # ── Conteúdo: as páginas ficam empilhadas na mesma célula ──
+        conteudo = ctk.CTkFrame(self, fg_color="transparent")
+        conteudo.grid(row=1, column=1, sticky="nsew", padx=16, pady=(12, 0))
+        conteudo.grid_rowconfigure(0, weight=1)
+        conteudo.grid_columnconfigure(0, weight=1)
         self._estilo_tabelas()
-        self._montar_aba_sessoes(self._abas.add(ABA_SESSOES))
-        self._montar_aba_cnpjs(self._abas.add(ABA_CNPJS))
-        self._montar_aba_procurar(self._abas.add(ABA_PROCURAR))
-        self._montar_aba_fila(self._abas.add(ABA_FILA))
-        self._abas.set(ABA_SESSOES)
+        self._paginas = {}
+        for nome, montar in ((ABA_SESSOES, self._montar_aba_sessoes), (ABA_CNPJS, self._montar_aba_cnpjs),
+                             (ABA_PROCURAR, self._montar_aba_procurar), (ABA_FILA, self._montar_aba_fila)):
+            pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
+            pagina.grid(row=0, column=0, sticky="nsew")
+            montar(pagina)
+            self._paginas[nome] = pagina
 
-        self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1100)
-        self._status.pack(fill="x", padx=18, pady=(4, 8))
+        # Cobertura do app bloqueado (sem secret): navega pelas páginas, mas não vê nada
+        self._bloqueio = ctk.CTkFrame(conteudo, corner_radius=12)
+        self._bloqueio.grid(row=0, column=0, sticky="nsew")
+        caixa = ctk.CTkFrame(self._bloqueio, fg_color="transparent")
+        caixa.place(relx=0.5, rely=0.45, anchor="center")
+        ctk.CTkLabel(caixa, text="🔒", font=ctk.CTkFont(size=48)).pack()
+        ctk.CTkLabel(caixa, text="Conteúdo bloqueado", font=ctk.CTkFont(size=20, weight="bold")).pack(pady=(4, 2))
+        ctk.CTkLabel(caixa, text="Clique em 'Secret', no canto superior direito, e entre com seu nome e o secret.",
+                     text_color="gray60").pack()
+        ctk.CTkButton(caixa, text="Entrar", width=160, command=self.entrar).pack(pady=14)
 
-        if CONFIG["api_secret"]:
-            self.carregar()
-        else:
-            self.after(300, lambda: self.pedir_secret("Primeiro uso: informe o API_SECRET da API."))
+        self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1200)
+        self._status.grid(row=2, column=0, columnspan=2, sticky="ew", padx=18, pady=(4, 8))
+
+        self.mostrar(ABA_SESSOES)
         self.after(INTERVALO_FILA_MS, self._tick_fila)
+        self.after(400, self.entrar)
+
+    # ── Entrada (secret de login) ────────────────────────────────────────────
+
+    @property
+    def bloqueado(self) -> bool:
+        return self._usuario is None
+
+    def entrar(self):
+        """Pede nome + secret. Com o app liberado, serve para trocar de usuário."""
+        anterior = self._usuario
+        dialogo = DialogEntrar(self, self._usuario or CONFIG.get("ultimo_usuario", ""))
+        self.wait_window(dialogo)
+        if not dialogo.resultado:
+            if anterior is None:
+                self.status("App bloqueado: clique em 'Secret' e entre com seu nome e o secret.")
+            return
+        self._usuario = dialogo.resultado
+        api.cliente = f"{self._usuario} ({platform.node()})"
+        try:
+            salvar_env_local("ULTIMO_USUARIO", self._usuario)
+        except OSError:
+            pass
+        self._saudacao.configure(text=saudacao(self._usuario))
+        self._bloqueio.grid_remove()
+        self.mostrar(self._aba)
+        if anterior is None:
+            self._conferir_api()
+            self.carregar()
+
+    def _conferir_api(self):
+        """Avisa se a API da VM está desatualizada (sem a fila/leituras deste app)."""
+        def fim(res, erro):
+            if erro:
+                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✗ fora do ar", text_color=COR_INATIVA)
+                return
+            faltando = RECURSOS_NECESSARIOS - set(res.get("recursos") or [])
+            if faltando:
+                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color="#d68910")
+                messagebox.showwarning("API desatualizada", (
+                    f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
+                    "Na VM, na pasta do projeto, rode:\n    git pull origin Receita\n    docker compose up -d --build"))
+            else:
+                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}",
+                                         text_color=COR_ATIVA)
+        self.em_thread(api.health, fim)
+
+    # ── Navegação (painel lateral) ───────────────────────────────────────────
+
+    def mostrar(self, nome: str):
+        self._aba = nome
+        self._paginas[nome].tkraise()
+        for n, b in self._nav.items():
+            b.configure(fg_color=COR_LOGAR if n == nome else "transparent",
+                        text_color="white" if n == nome else ("gray10", "gray90"))
+        if self.bloqueado:
+            self._bloqueio.tkraise()
+            return
+        if nome == ABA_CNPJS and (self._espelho_sujo or time.time() - self._espelho_ts > 60):
+            self.carregar_espelho()
+        elif nome in (ABA_FILA, ABA_PROCURAR):
+            self._tick_fila(agendar=False)
 
     # ── Abas: montagem ────────────────────────────────────────────────────────
 
     def _montar_aba_sessoes(self, aba):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
-        barra.pack(fill="x", pady=(0, 4))
+        barra.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(barra, text="Sessões", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
         ctk.CTkButton(barra, text="Logar inativos", width=120, fg_color=COR_LOGAR,
                       command=self.logar_inativos).pack(side="left")
         ctk.CTkButton(barra, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="left", padx=6)
         ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="left")
+
+        # Login em andamento: Capturar sessão / Cancelar (ativos só durante um login)
+        login = ctk.CTkFrame(aba)
+        login.pack(fill="x", pady=(0, 6))
+        self._login_info = ctk.CTkLabel(login, text="Nenhum login em andamento.", anchor="w", text_color="gray55")
+        self._login_info.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        self._btn_cancelar = ctk.CTkButton(login, text="Cancelar", width=90, fg_color=COR_DESATIVADO,
+                                           hover_color="gray30", state="disabled", command=self.cancelar_login)
+        self._btn_cancelar.pack(side="right", padx=(6, 12))
+        self._btn_capturar = ctk.CTkButton(login, text="Capturar sessão", width=150, fg_color=COR_DESATIVADO,
+                                           hover_color="#24804a", state="disabled", command=self.capturar_sessao)
+        self._btn_capturar.pack(side="right")
+
         self._lista = ctk.CTkScrollableFrame(aba)
         self._lista.pack(fill="both", expand=True)
 
     def _montar_aba_cnpjs(self, aba):
+        titulo = ctk.CTkFrame(aba, fg_color="transparent")
+        titulo.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(titulo, text="CNPJs", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
+        ctk.CTkButton(titulo, text="Buscar todos os CNPJs...", width=190, fg_color=COR_ATIVA, hover_color="#24804a",
+                      command=self.buscar_todos).pack(side="right")
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
         self._busca = ctk.CTkEntry(barra, width=360,
@@ -570,6 +824,7 @@ class App(ctk.CTk):
             ("consultado", "Última busca", 130)])
 
     def _montar_aba_procurar(self, aba):
+        ctk.CTkLabel(aba, text="Procurar CNPJs", anchor="w", font=ctk.CTkFont(size=20, weight="bold")).pack(fill="x")
         ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text=(
             "Cole um ou mais CNPJs/CPFs (um por linha, ou separados por vírgula/espaço) ou importe um arquivo. "
             "Cada um vira um job na fila; o resultado aparece aqui embaixo assim que fica pronto "
@@ -600,12 +855,13 @@ class App(ctk.CTk):
     def _montar_aba_fila(self, aba):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(barra, text="Fila", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
         self._fila_info = ctk.CTkLabel(barra, text="Fila: —", anchor="w", font=ctk.CTkFont(weight="bold"))
         self._fila_info.pack(side="left")
         ctk.CTkButton(barra, text="Limpar concluídos", width=140, fg_color="gray40", hover_color="gray30",
                       command=self.limpar_concluidos).pack(side="right")
         self._tab_fila = self._tabela(aba, [
-            ("pos", "#", 45), ("documento", "CNPJ / CPF", 150), ("status", "Status", 210),
+            ("pos", "#", 45), ("documento", "CNPJ / CPF ou certificado", 230), ("status", "Status", 210),
             ("forcado", "Forçado", 70), ("cliente", "Pedido por", 140), ("criado", "Pedido em", 90),
             ("duracao", "Duração", 70), ("resultado", "Resultado", 420)])
 
@@ -644,29 +900,6 @@ class App(ctk.CTk):
             tabela.tag_configure(tag, foreground=cor)
         return tabela
 
-    def _ao_trocar_aba(self):
-        aba = self._abas.get()
-        if aba == ABA_CNPJS and (self._espelho_sujo or time.time() - self._espelho_ts > 60):
-            self.carregar_espelho()
-        elif aba in (ABA_FILA, ABA_PROCURAR):
-            self._tick_fila(agendar=False)
-
-    def pedir_secret(self, motivo: str):
-        """Pede o secret, grava no .env ao lado do app e recarrega a lista."""
-        dialogo = ctk.CTkInputDialog(title="Secret da API",
-                                     text=f"{motivo}\n\nAPI: {CONFIG['api_url']}\n(fica salvo em {ENV_LOCAL})")
-        valor = (dialogo.get_input() or "").strip()
-        if not valor:
-            if not CONFIG["api_secret"]:
-                self.status(f"Sem API_SECRET o app não fala com a API. Clique em '⚙ Secret' ou crie {ENV_LOCAL}.")
-            return
-        CONFIG["api_secret"] = api.secret = valor
-        try:
-            salvar_env_local("API_SECRET", valor)
-        except OSError as e:
-            self.status(f"Secret em uso, mas não consegui gravar {ENV_LOCAL}: {e}")
-        self.carregar()
-
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def status(self, texto: str):
@@ -691,6 +924,8 @@ class App(ctk.CTk):
     # ── Lista ─────────────────────────────────────────────────────────────────
 
     def carregar(self):
+        if self.bloqueado:
+            return
         self.status(f"Buscando sessões em {CONFIG['api_url']}...")
         self.em_thread(api.sessions, self._exibir)
 
@@ -702,7 +937,8 @@ class App(ctk.CTk):
             ctk.CTkLabel(self._lista, text=f"Não foi possível falar com a API.\n\n{erro}",
                          text_color=COR_INATIVA, wraplength=820, justify="center").pack(pady=20)
             if "secret" in str(erro).lower():
-                self.after(200, lambda: self.pedir_secret(f"A API recusou o secret ({erro})."))
+                self.status(f"A API recusou o API_SECRET ({erro}). Confira o API_SECRET no .env do app "
+                            f"(é o mesmo do .env da API, diferente do secret de entrada).")
             return
         self._sessions = sessions
         ativas = sum(1 for s in sessions if s["ativa"])
@@ -781,6 +1017,8 @@ class App(ctk.CTk):
     # ── Aba CNPJs (espelho) ──────────────────────────────────────────────────
 
     def carregar_espelho(self, forcar: bool = False):
+        if self.bloqueado:
+            return
         self._espelho_info.configure(text="Carregando o espelho da API...")
 
         def fim(res, erro):
@@ -820,6 +1058,31 @@ class App(ctk.CTk):
             f"{len(linhas)} de {len(self._espelho)} documentos" if filtro else
             f"{len(self._espelho)} documentos · {achados} em algum certificado") +
             f" · espelho de {datetime.now():%H:%M:%S}. As listas são relidas a cada verificação/busca.")
+
+    def buscar_todos(self):
+        """Modal: escolhe os certificados e põe na fila a leitura completa da aba Recebidas de cada um."""
+        if not self._sessions:
+            self.status("Carregando as sessões... tente de novo em instantes.")
+            self.carregar()
+            return
+        dialogo = DialogLeitura(self, self._sessions)
+        self.wait_window(dialogo)
+        if not dialogo.resultado:
+            return
+        ids = dialogo.resultado
+        self.status(f"Colocando a leitura de {len(ids)} certificado(s) na fila...")
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro ao pedir a leitura: {erro}")
+                return messagebox.showerror("Buscar todos os CNPJs", str(erro))
+            for j in res["criados"] + res["reaproveitados"]:
+                self._minhas[j["id"]] = j
+            self.status(f"{len(res['criados'])} leitura(s) de certificado na fila"
+                        + (f", {len(res['reaproveitados'])} já estavam" if res["reaproveitados"] else "")
+                        + ". Acompanhe na Fila; a aba CNPJs atualiza sozinha quando terminar.")
+            self.mostrar(ABA_FILA)
+        self.em_thread(lambda: api.criar_leituras(ids), fim)
 
     def reprocurar_selecionados(self):
         docs = sorted({iid.split("|")[0] for iid in self._tab_cnpjs.selection()})
@@ -874,7 +1137,7 @@ class App(ctk.CTk):
             if res["invalidos"]:
                 msg += f", {len(res['invalidos'])} inválido(s): {', '.join(res['invalidos'][:5])}"
             self.status(msg + ". Os resultados aparecem na aba Procurar; a fila geral está na aba Fila.")
-            self._abas.set(ABA_PROCURAR)
+            self.mostrar(ABA_PROCURAR)
             self._tick_fila(agendar=False)
         self.em_thread(lambda: api.criar_jobs(docs, forcar), fim)
 
@@ -886,6 +1149,8 @@ class App(ctk.CTk):
         t = self._tab_minhas
         t.delete(*t.get_children())
         for j in self._minhas.values():
+            if j.get("tipo") == "leitura":
+                continue
             st, tag = rotulo_job(j)
             r = (j.get("resultado") or {}).get("resultados") or []
             prim = r[0] if r else {}
@@ -899,9 +1164,9 @@ class App(ctk.CTk):
     def _tick_fila(self, agendar: bool = True):
         if agendar:
             self.after(INTERVALO_FILA_MS, self._tick_fila)
-        if self._consultando_fila or not CONFIG["api_secret"]:
+        if self._consultando_fila or self.bloqueado or not CONFIG["api_secret"]:
             return
-        aba = self._abas.get()
+        aba = self._aba
         pendentes = [i for i, j in self._minhas.items() if j["status"] in ("fila", "rodando")]
         if aba != ABA_FILA and not pendentes:
             return
@@ -931,7 +1196,7 @@ class App(ctk.CTk):
             if atualizou:
                 self._render_minhas()
                 restantes = sum(1 for j in self._minhas.values() if j["status"] in ("fila", "rodando"))
-                if not restantes and self._espelho_sujo and self._abas.get() == ABA_CNPJS:
+                if not restantes and self._espelho_sujo and self._aba == ABA_CNPJS:
                     self.carregar_espelho()
         self.em_thread(trabalho, fim)
 

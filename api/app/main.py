@@ -64,7 +64,11 @@ async def lifespan(_app: FastAPI):
         await navegador.encerrar()
 
 
-app = FastAPI(title="Receita Sessions API", version="2.0.0", lifespan=lifespan)
+VERSAO   = "2.2.0"
+# O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras"]
+
+app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
 
 @app.exception_handler(HTTPException)
@@ -107,7 +111,7 @@ def _resumo(cert: dict, sessao: dict) -> dict:
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "status": "online", "timestamp": store.agora_iso()}
+    return {"ok": True, "status": "online", "versao": VERSAO, "recursos": RECURSOS, "timestamp": store.agora_iso()}
 
 
 @app.get("/api/certificados", dependencies=[Depends(autenticar)])
@@ -247,6 +251,20 @@ async def criar_jobs(pedido: PedidoBusca):
     """Coloca cada CNPJ/CPF na fila de busca. Um job por documento; documento que já está
     na fila (com o mesmo ou mais forte 'forcar') reaproveita o job existente."""
     r = jobs.criar(pedido.cnpjs, pedido.forcar, pedido.cliente)
+    return {"ok": True, **r, "contagem": jobs.contagem()}
+
+
+class PedidoLeitura(BaseModel):
+    sessoes: list[str] | None = None   # ids, CNPJs ou profile_keys; vazio/None = todos os certificados
+    cliente: str | None = None
+
+
+@app.post("/api/leituras", dependencies=[Depends(autenticar)], status_code=202)
+async def criar_leituras(pedido: PedidoLeitura):
+    """"Buscar todos os CNPJs": um job por certificado na fila, que relê a aba "Recebidas" inteira
+    e atualiza o espelho (GET /api/cnpjs). Aparece na fila junto com as buscas de CNPJ."""
+    ids = pedido.sessoes or [str(c["id"]) for c in certificados.listar()]
+    r = jobs.criar_leituras(ids, pedido.cliente)
     return {"ok": True, **r, "contagem": jobs.contagem()}
 
 

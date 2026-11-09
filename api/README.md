@@ -40,7 +40,7 @@ O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
 
 | Método | Rota | O que faz |
 |---|---|---|
-| GET  | `/api/health` | Saúde |
+| GET  | `/api/health` | Saúde + `versao` e `recursos` (o app avisa quando a API está desatualizada) |
 | GET  | `/api/certificados` | Os 9 certificados |
 | GET  | `/api/sessions` | Status salvo de cada sessão (não abre a página) |
 | POST | `/api/sessions/status` | Verifica todas agora |
@@ -51,6 +51,7 @@ O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
 | GET  | `/api/sessions/{id}/credenciais` | Sessão completa (cookies + storage) para o "Usar sessão" do app. Dá acesso à conta: só com o secret |
 | GET  | `/api/sessions/{id}/html` | HTML da última leitura (para ajustar os seletores) |
 | POST | `/api/cnpj/jobs` | **Fila:** coloca vários CNPJs/CPFs na fila de busca (`{"cnpjs": [...], "forcar": true, "cliente": "..."}`). Um job por documento |
+| POST | `/api/leituras` | **Buscar todos os CNPJs:** um job por certificado na fila, que relê a aba *Recebidas* inteira e atualiza o espelho (`{"sessoes": ["3", "8"]}`; sem `sessoes` = os 9) |
 | GET  | `/api/cnpj/jobs` | Fila em tempo real: contagem, rodando, na fila (com posição), concluídos. `?ids=a,b` devolve só esses |
 | GET  | `/api/cnpj/jobs/{job}` | Um job |
 | DELETE | `/api/cnpj/jobs/concluidos` | Tira os concluídos da lista da fila |

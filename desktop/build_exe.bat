@@ -6,14 +6,14 @@
 :: Antes, crie desktop\.env (copie de .env.example):
 ::     API_URL=http://192.168.1.100:3068
 ::     API_SECRET=<o mesmo API_SECRET do .env da API>
-:: Esses valores vao DENTRO do .exe. Sem .env, o .exe usa
-:: http://192.168.1.100:3068 e pede o secret no primeiro uso.
+::     SECRET_LOGIN=<senha de entrada do app>
+:: Esses valores vao DENTRO do .exe (o SECRET_LOGIN so como hash).
 :: ============================================================
 setlocal
 cd /d "%~dp0"
 
 if not exist ".env" (
-    echo [AVISO] desktop\.env nao encontrado: o .exe vai pedir o API_SECRET no primeiro uso.
+    echo [AVISO] desktop\.env nao encontrado: sem SECRET_LOGIN e API_SECRET o .exe fica bloqueado.
 )
 
 if not exist ".venv\Scripts\python.exe" (
@@ -35,6 +35,6 @@ echo.
 echo ============================================================
 echo  PRONTO: desktop\entrega\receita_app.exe
 echo  Copie so o .exe para as maquinas do time (precisam do Google Chrome).
-echo  Para trocar a API sem rebuild: .env ao lado do .exe com API_URL / API_SECRET.
+echo  Para trocar a configuracao sem rebuild: .env ao lado do .exe (API_URL, API_SECRET, SECRET_LOGIN).
 echo ============================================================
 pause

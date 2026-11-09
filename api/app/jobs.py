@@ -24,7 +24,7 @@ import os
 import time
 from uuid import uuid4
 
-from . import certificados, config, consulta, store
+from . import certificados, config, consulta, session_status, store
 from .certificados import formatar_documento, so_digitos
 
 logger = logging.getLogger("jobs")
@@ -91,7 +91,7 @@ def posicao(job: dict) -> int:
 def _pendente_igual(digitos: str, forcar: bool) -> dict | None:
     """Job do mesmo documento ainda na fila/rodando que já atende este pedido."""
     for j in reversed(list(_jobs.values())):
-        if j["digitos"] == digitos and j["status"] in ("fila", "rodando") and (j["forcar"] or not forcar):
+        if j.get("digitos") == digitos and j["status"] in ("fila", "rodando") and (j["forcar"] or not forcar):
             return j
     return None
 
@@ -113,6 +113,7 @@ def criar(documentos: list[str], forcar: bool, cliente: str | None) -> dict:
             continue
         job = {
             "id":           uuid4().hex[:10],
+            "tipo":         "cnpj",
             "documento":    formatar_documento(digitos),
             "digitos":      digitos,
             "forcar":       bool(forcar),
@@ -139,6 +140,64 @@ def criar(documentos: list[str], forcar: bool, cliente: str | None) -> dict:
         "reaproveitados": reaproveitados,
         "invalidos":      invalidos,
     }
+
+
+def criar_leituras(session_ids: list[int], cliente: str | None) -> dict:
+    """Um job por certificado: relê a aba "Recebidas" inteira (todos os CNPJs/CPFs, validade e
+    situação) e atualiza o espelho. Certificado com leitura já na fila é reaproveitado."""
+    criados, reaproveitados, invalidos = [], [], []
+    agora_ts = time.time()
+    for sid in dict.fromkeys(session_ids):
+        cert = certificados.obter(sid)
+        if not cert:
+            invalidos.append(str(sid))
+            continue
+        existente = next((j for j in _jobs.values() if j.get("session_id") == cert["id"]
+                          and j["status"] in ("fila", "rodando")), None)
+        if existente:
+            reaproveitados.append(_publico(existente))
+            continue
+        job = {
+            "id":           uuid4().hex[:10],
+            "tipo":         "leitura",
+            "session_id":   cert["id"],
+            "documento":    f"Certificado {cert['id']} · {cert['nome']}",
+            "forcar":       True,
+            "cliente":      (cliente or "")[:60] or None,
+            "status":       "fila",
+            "etapa":        None,
+            "criado_em":    store.agora_iso(),
+            "iniciado_em":  None,
+            "terminado_em": None,
+            "duracao_s":    None,
+            "resultado":    None,
+            "erro":         None,
+            "_criado_ts":   agora_ts,
+        }
+        _jobs[job["id"]] = job
+        _fila.put_nowait(job["id"])
+        criados.append(job)
+    _podar()
+    if criados:
+        logger.info(f"[jobs] +{len(criados)} leitura(s) de certificado na fila | cliente {cliente or '-'}")
+    return {"criados": [_publico(j) for j in criados], "reaproveitados": reaproveitados, "invalidos": invalidos}
+
+
+async def _executar_leitura(job: dict):
+    job["etapa"] = "lendo a aba Recebidas"
+    s = await session_status.verificar(job["session_id"], desde_ts=job["_criado_ts"])
+    cert = certificados.obter(job["session_id"])
+    ativa = s.get("status") == "active"
+    if ativa:
+        msg = f"{cert['nome']}: {s.get('total_recebidas', 0)} CNPJs/CPFs lidos da aba Recebidas."
+    elif s.get("status") == "sem_login":
+        msg = f"{cert['nome']}: sem login — faça o login do certificado na aba Sessões."
+    else:
+        msg = f"{cert['nome']}: sessão inativa ({s.get('motivo')}) — nada foi lido."
+    job.update({"status": "ok", "resultado": {
+        "ativa": ativa, "status_sessao": s.get("status"), "total_recebidas": s.get("total_recebidas", 0) if ativa else 0,
+        "motivo": s.get("motivo"), "lido_em": s.get("last_check_at"), "mensagem": msg,
+    }})
 
 
 def _podar():
@@ -191,6 +250,11 @@ async def _executar(job: dict):
         job["etapa"] = f"{lidos}/{total} certificados"
 
     try:
+        if job.get("tipo") == "leitura":
+            await _executar_leitura(job)
+            job.update({"terminado_em": store.agora_iso(), "duracao_s": round(time.monotonic() - inicio, 1),
+                        "etapa": None})
+            return
         r = await consulta.consultar(job["digitos"], forcar=job["forcar"], desde_ts=job["_criado_ts"],
                                      ao_concluir=progresso)
         job.update({"status": "ok", "resultado": {

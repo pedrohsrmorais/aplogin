@@ -196,3 +196,25 @@ def test_espelho(client):
     assert [e["documento"] for e in por_digitos] == ["89.142.103/0001-08"]
     por_cert = client.get("/api/cnpjs", headers=H, params={"q": "audit tecnologia"}).json()
     assert por_cert["total"] == 5
+
+
+def test_health_tem_versao_e_recursos(client):
+    r = client.get("/api/health").json()
+    assert r["versao"] and "leituras" in r["recursos"] and "fila_cnpj" in r["recursos"]
+
+
+def test_leituras_buscar_todos_os_cnpjs(client):
+    r = client.post("/api/leituras", headers=H, json={"sessoes": ["8", "audit", "2", "99"], "cliente": "Fulano"})
+    assert r.status_code == 202
+    corpo = r.json()
+    assert corpo["invalidos"] == ["99"]
+    assert len(corpo["criados"]) == 2            # "8" e "audit" são o mesmo certificado
+    feitos = {j["session_id"]: j for j in _esperar_jobs(client, [j["id"] for j in corpo["criados"]])}
+    assert feitos[8]["tipo"] == "leitura" and feitos[8]["resultado"]["ativa"] is True
+    assert feitos[8]["resultado"]["total_recebidas"] == 5 and feitos[8]["cliente"] == "Fulano"
+    assert feitos[2]["resultado"]["status_sessao"] == "sem_login" and "sem login" in feitos[2]["resultado"]["mensagem"]
+    # Sem lista = todos os 9 certificados
+    todos = client.post("/api/leituras", headers=H, json={}).json()
+    assert len(todos["criados"]) + len(todos["reaproveitados"]) == 9
+    _esperar_jobs(client, [j["id"] for j in todos["criados"]])
+    assert client.get("/api/cnpjs", headers=H).json()["total"] >= 5

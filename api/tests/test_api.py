@@ -140,3 +140,59 @@ def test_credenciais_para_usar_sessao(client):
 def test_html_da_leitura(client):
     r = client.get("/api/sessions/8/html", headers=H)
     assert r.status_code == 200 and "Recebidas" in r.text
+
+
+def _esperar_jobs(client, ids, segundos=60):
+    for _ in range(segundos * 4):
+        r = client.get("/api/cnpj/jobs", headers=H, params={"ids": ",".join(ids)}).json()
+        if all(j["status"] in ("ok", "erro") for j in r["jobs"]):
+            return r["jobs"]
+        time.sleep(0.25)
+    raise AssertionError(f"jobs não terminaram: {r}")
+
+
+def test_fila_lote_forcado_le_uma_vez(client):
+    antes = client.get("/api/sessions/8", headers=H).json()["last_check_at"]
+    r = client.post("/api/cnpj/jobs", headers=H, json={
+        "cnpjs": ["89.142.103/0001-08", "10320351000133", "016.333.130-85", "00000000000191", "123", "89142103000108"],
+        "forcar": True, "cliente": "teste"})
+    assert r.status_code == 202
+    corpo = r.json()
+    assert corpo["invalidos"] == ["123"]
+    assert len(corpo["criados"]) == 4                 # o repetido não vira outro job
+    ids = [j["id"] for j in corpo["criados"]]
+    feitos = _esperar_jobs(client, ids)
+    assert all(j["status"] == "ok" for j in feitos), feitos
+    por_doc = {j["documento"]: j for j in feitos}
+    assert por_doc["89.142.103/0001-08"]["resultado"]["encontrado"] is True
+    assert por_doc["00.000.000/0001-91"]["resultado"]["encontrado"] is False
+    # Os 3 encontrados usaram a MESMA leitura do certificado 8, feita depois do pedido
+    leituras = {j["resultado"]["resultados"][0]["verificado_em"] for j in feitos if j["resultado"]["encontrado"]}
+    assert len(leituras) == 1 and leituras.pop() > antes
+
+
+def test_fila_reaproveita_pendente_e_lista(client):
+    r = client.post("/api/cnpj/jobs", headers=H, json={"cnpjs": ["52869726000169"], "forcar": True}).json()
+    r2 = client.post("/api/cnpj/jobs", headers=H, json={"cnpjs": ["52869726000169"]}).json()
+    assert len(r2["criados"]) == 0 and r2["reaproveitados"][0]["id"] == r["criados"][0]["id"]
+    _esperar_jobs(client, [r["criados"][0]["id"]])
+    fila = client.get("/api/cnpj/jobs", headers=H).json()
+    assert fila["contagem"]["fila"] == 0 and fila["contagem"]["ok"] >= 5
+    assert client.get(f"/api/cnpj/jobs/{r['criados'][0]['id']}", headers=H).json()["job"]["status"] == "ok"
+    assert client.get("/api/cnpj/jobs/naoexiste", headers=H).status_code == 404
+
+
+def test_espelho(client):
+    r = client.get("/api/cnpjs", headers=H).json()
+    docs = {e["documento"]: e for e in r["cnpjs"]}
+    assert len([e for e in r["cnpjs"] if e["encontrado"]]) == 5      # as 5 "Recebidas" do certificado 8
+    multicolor = docs["89.142.103/0001-08"]
+    assert multicolor["certificados"][0]["certificado"]["id"] == 8 and multicolor["consultado_em"]
+    assert docs["00.000.000/0001-91"]["encontrado"] is False and docs["00.000.000/0001-91"]["consultado_em"]
+    assert "99.999.999/0001-99" not in docs                          # Concedidas não entram
+    pizzaria = client.get("/api/cnpjs", headers=H, params={"q": "pizzaria"}).json()["cnpjs"]
+    assert [e["documento"] for e in pizzaria] == ["10.320.351/0001-33"]
+    por_digitos = client.get("/api/cnpjs", headers=H, params={"q": "89142"}).json()["cnpjs"]
+    assert [e["documento"] for e in por_digitos] == ["89.142.103/0001-08"]
+    por_cert = client.get("/api/cnpjs", headers=H, params={"q": "audit tecnologia"}).json()
+    assert por_cert["total"] == 5

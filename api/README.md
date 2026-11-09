@@ -21,6 +21,18 @@ e o app envia a sessão para a API.
    nas listas *Recebidas*. A resposta diz o certificado, a empresa, a validade e a situação.
    Se alguma sessão estiver inativa, a busca é feita nas ativas e volta `"completo": false`.
 
+## Fila de buscas e espelho
+
+- **O caro é ler as páginas dos certificados, não procurar o CNPJ nelas.** Por isso a fila
+  (`CONSULTA_WORKERS` buscas ao mesmo tempo) faz os jobs de uma mesma leva **compartilharem
+  as leituras**. Uma busca forçada de 300 CNPJs lê cada certificado **uma vez**.
+  - **Forçado:** o job só aceita leituras de certificado iniciadas depois que ele foi pedido.
+  - **Normal:** aceita leituras de até `CONSULTA_CACHE_S` segundos atrás.
+- **O espelho (`/api/cnpjs`) é montado a partir da última lista lida de cada certificado.**
+  Toda leitura o atualiza: "Verificar", keepalive e buscas da fila. Ele também inclui o registro
+  das buscas (`/data/consultas.json`): quando cada documento foi procurado e quais não foram encontrados.
+- **Os jobs ficam em memória.** Um restart da API esvazia a fila; o espelho e o registro ficam.
+
 ## Rotas
 
 Todas exigem o header `x-api-secret`, menos `/api/health`.
@@ -38,6 +50,11 @@ O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
 | GET  | `/api/sessions/{id}/recebidas` | Lista *Recebidas* (`?atualizar=false` = última leitura, sem abrir a página) |
 | GET  | `/api/sessions/{id}/credenciais` | Sessão completa (cookies + storage) para o "Usar sessão" do app. Dá acesso à conta: só com o secret |
 | GET  | `/api/sessions/{id}/html` | HTML da última leitura (para ajustar os seletores) |
+| POST | `/api/cnpj/jobs` | **Fila:** coloca vários CNPJs/CPFs na fila de busca (`{"cnpjs": [...], "forcar": true, "cliente": "..."}`). Um job por documento |
+| GET  | `/api/cnpj/jobs` | Fila em tempo real: contagem, rodando, na fila (com posição), concluídos. `?ids=a,b` devolve só esses |
+| GET  | `/api/cnpj/jobs/{job}` | Um job |
+| DELETE | `/api/cnpj/jobs/concluidos` | Tira os concluídos da lista da fila |
+| GET  | `/api/cnpjs` | **Espelho:** todos os CNPJs/CPFs das abas *Recebidas* de todos os certificados + os procurados e não encontrados. `?q=` filtra por CNPJ ou nome |
 | GET  | `/api/cnpj/{cnpj}` | Em qual certificado o CNPJ/CPF está (`?forcar=true` ignora o cache) |
 
 Exemplo de resposta da consulta:

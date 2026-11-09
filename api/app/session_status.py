@@ -13,6 +13,7 @@ renovados pelo servidor durante a visita e o HTML da página (para depuração).
 
 import asyncio
 import logging
+import time
 
 from . import autorizacoes, certificados, navegador, store
 
@@ -42,16 +43,25 @@ async def _capturar_storage(page, origin: str | None) -> tuple[dict | None, dict
         return None, None
 
 
-async def verificar(session_id: int, max_idade_s: int = 0) -> dict:
-    """Verifica a sessão (ou devolve a verificação feita há menos de max_idade_s)."""
+async def verificar(session_id: int, max_idade_s: int = 0, desde_ts: float | None = None) -> dict:
+    """Verifica a sessão, reaproveitando uma leitura que já sirva:
+        desde_ts     leitura INICIADA depois deste instante (time.time()) — busca forçada:
+                     os jobs de uma mesma leva compartilham a mesma leitura
+        max_idade_s  leitura terminada há menos que isso (0 = sempre lê)"""
     session_id = int(session_id)
     async with _lock(session_id):
         sessao = store.ler(session_id)
-        idade  = store.idade_s(sessao.get("last_check_at"))
-        if max_idade_s and idade is not None and idade <= max_idade_s:
-            return sessao
+        if desde_ts is not None:
+            if (sessao.get("check_iniciado_ts") or 0) >= desde_ts:
+                return sessao
+        else:
+            idade = store.idade_s(sessao.get("last_check_at"))
+            if max_idade_s and idade is not None and idade <= max_idade_s:
+                return sessao
         if not tem_login(sessao):
             return sessao   # "sem_login": nada para verificar
+
+        iniciado_ts = time.time()
 
         login_lido = sessao.get("logged_in_at")
         try:
@@ -77,6 +87,7 @@ async def verificar(session_id: int, max_idade_s: int = 0) -> dict:
             motivo = None if ativa else (leitura.detalhe or leitura.estado)
 
         atual.update({
+            "check_iniciado_ts": iniciado_ts,
             "last_check_at":  store.agora_iso(),
             "check_url":      leitura.url,
             "check_paginas":  leitura.paginas,
@@ -110,9 +121,18 @@ async def verificar(session_id: int, max_idade_s: int = 0) -> dict:
         return atual
 
 
-async def verificar_todas(max_idade_s: int = 0, so_ativas: bool = False) -> dict[int, dict]:
+async def verificar_todas(max_idade_s: int = 0, so_ativas: bool = False, desde_ts: float | None = None,
+                          ao_concluir=None) -> dict[int, dict]:
+    """ao_concluir(id, sessao) é chamado a cada certificado lido (progresso dos jobs)."""
     ids = [c["id"] for c in certificados.listar()]
     if so_ativas:
         ids = [i for i in ids if store.ler(i).get("status") == "active"]
-    resultados = await asyncio.gather(*(verificar(i, max_idade_s) for i in ids))
+
+    async def um(i):
+        r = await verificar(i, max_idade_s, desde_ts)
+        if ao_concluir:
+            ao_concluir(i, r)
+        return r
+
+    resultados = await asyncio.gather(*(um(i) for i in ids))
     return dict(zip(ids, resultados))

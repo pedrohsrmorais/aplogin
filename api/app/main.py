@@ -8,7 +8,9 @@ Fluxo:
      cookies + storage de cada login:              POST /api/sessions/{id}/cookies
   2. O app mostra quais sessões estão ativas:      GET  /api/sessions
      e pode verificar agora (abre a página):       POST /api/sessions/{id}/status · POST /api/sessions/status
-  3. Consulta: "o CNPJ X existe em alguma base?"   GET  /api/cnpj/{cnpj}
+  3. Consulta: "o CNPJ X existe em alguma base?"   GET  /api/cnpj/{cnpj}  (síncrona, um CNPJ)
+     Em lote, assíncrona (fila):                   POST /api/cnpj/jobs · GET /api/cnpj/jobs
+     Espelho de todos os CNPJs dos certificados:   GET  /api/cnpjs
   Lista "Recebidas" de um certificado:             GET  /api/sessions/{id}/recebidas
 
 Toda rota (menos /api/health) exige o header x-api-secret.
@@ -23,7 +25,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import certificados, config, consulta, cookies, navegador, session_status, store
+from . import certificados, config, consulta, cookies, espelho, jobs, navegador, session_status, store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger("api")
@@ -50,6 +52,7 @@ async def lifespan(_app: FastAPI):
         raise RuntimeError("Defina a variável de ambiente API_SECRET (header x-api-secret).")
     store.preparar_diretorios()
     await navegador.iniciar()
+    jobs.iniciar()
     logger.info(f"Navegador pronto | {len(certificados.listar())} certificados | página: {config.URL_AUTORIZACOES}")
     tarefa = asyncio.create_task(_keepalive()) if config.KEEPALIVE_INTERVALO_S > 0 else None
     try:
@@ -57,6 +60,7 @@ async def lifespan(_app: FastAPI):
     finally:
         if tarefa:
             tarefa.cancel()
+        jobs.encerrar()
         await navegador.encerrar()
 
 
@@ -230,6 +234,49 @@ async def html(chave: str):
     if conteudo is None:
         raise HTTPException(404, "Nenhuma leitura feita ainda para este certificado")
     return HTMLResponse(conteudo)
+
+
+class PedidoBusca(BaseModel):
+    cnpjs:   list[str] = Field(..., min_length=1, max_length=5000)
+    forcar:  bool = False          # True = lê os certificados de novo (não usa leitura anterior ao pedido)
+    cliente: str | None = None     # quem pediu (aparece na fila)
+
+
+@app.post("/api/cnpj/jobs", dependencies=[Depends(autenticar)], status_code=202)
+async def criar_jobs(pedido: PedidoBusca):
+    """Coloca cada CNPJ/CPF na fila de busca. Um job por documento; documento que já está
+    na fila (com o mesmo ou mais forte 'forcar') reaproveita o job existente."""
+    r = jobs.criar(pedido.cnpjs, pedido.forcar, pedido.cliente)
+    return {"ok": True, **r, "contagem": jobs.contagem()}
+
+
+@app.get("/api/cnpj/jobs", dependencies=[Depends(autenticar)])
+async def listar_jobs(ids: str | None = None, limite: int = 300):
+    """Fila em tempo real: rodando, na fila (com posição) e concluídos (mais recentes primeiro).
+    ids=a,b,c devolve só esses jobs (na ordem pedida)."""
+    lista = jobs.listar([i for i in (ids or "").split(",") if i] or None, limite)
+    return {"ok": True, "contagem": jobs.contagem(), "workers": config.CONSULTA_WORKERS, "jobs": lista}
+
+
+@app.delete("/api/cnpj/jobs/concluidos", dependencies=[Depends(autenticar)])
+async def limpar_jobs():
+    return {"ok": True, "removidos": jobs.limpar_concluidos(), "contagem": jobs.contagem()}
+
+
+@app.get("/api/cnpj/jobs/{job_id}", dependencies=[Depends(autenticar)])
+async def obter_job(job_id: str):
+    job = jobs.obter(job_id)
+    if not job:
+        raise HTTPException(404, f"Job '{job_id}' não encontrado (a fila é zerada quando a API reinicia)")
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/cnpjs", dependencies=[Depends(autenticar)])
+async def listar_espelho(q: str | None = None, limite: int = 5000):
+    """Espelho: todos os CNPJs/CPFs das abas "Recebidas" de todos os certificados (última leitura de
+    cada um) + os procurados e não encontrados. q filtra por CNPJ (dígitos) ou nome."""
+    linhas = espelho.montar(q)
+    return {"ok": True, "total": len(linhas), "cnpjs": linhas[:limite]}
 
 
 @app.get("/api/cnpj/{documento}", dependencies=[Depends(autenticar)])

@@ -29,10 +29,14 @@ def _frase(r: dict) -> str:
             f"e a situação atual é {r['situacao'] or '(sem situação)'}.")
 
 
-async def consultar(documento: str, forcar: bool = False) -> dict:
+async def consultar(documento: str, forcar: bool = False, desde_ts: float | None = None,
+                    ao_concluir=None) -> dict:
+    """forcar sem desde_ts = lê tudo agora; desde_ts = aceita leituras iniciadas depois dele
+    (jobs da mesma leva compartilham a leitura); sem forcar = cache de CONSULTA_CACHE_S."""
     alvo = so_digitos(documento)
     max_idade = 0 if forcar else config.CONSULTA_CACHE_S
-    sessoes = await session_status.verificar_todas(max_idade_s=max_idade)
+    sessoes = await session_status.verificar_todas(
+        max_idade_s=max_idade, desde_ts=desde_ts if forcar else None, ao_concluir=ao_concluir)
 
     ativas, inativas, resultados = [], [], []
     for cert in certificados.listar():

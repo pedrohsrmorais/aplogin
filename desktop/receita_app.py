@@ -12,8 +12,11 @@ O que faz:
     sessão. "Logar inativos" faz isso em sequência para todos que não estão ativos.
   - USAR SESSÃO: abre um Chrome já logado com a sessão salva na API, direto na página de
     autorizações, para ver os CNPJs na mão (um Chrome por certificado).
-  - CONSULTAR CNPJ: pergunta à API em qual certificado o CNPJ aparece em "Recebidas"
-    (empresa, validade e situação).
+  - ABA CNPJs: espelho de todos os CNPJs/CPFs das abas "Recebidas" de todos os certificados
+    (+ os procurados e não encontrados), com busca por CNPJ ou nome. Atualiza a cada leitura.
+  - ABA PROCURAR: cola vários CNPJs (ou importa .txt/.csv); cada um vira um job na fila da API
+    (assíncrono) e o resultado aparece conforme fica pronto. "Forçar" relê os certificados.
+  - ABA FILA: a fila de buscas da API em tempo real.
 
 Configuração (formato .env), da menor para a maior prioridade:
     1. padrão:  API_URL=http://192.168.1.100:3068
@@ -28,15 +31,17 @@ Gerar:   build_exe.bat                  (Windows → entrega\receita_app.exe)
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlparse
 
 import customtkinter as ctk
@@ -94,6 +99,9 @@ DOMINIO_COOKIES  = "gov.br"        # só cookies de *.gov.br vão para a API
 PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga com outro Chrome de debug)
 PORTA_USAR_BASE  = 9340            # Chrome do "Usar sessão": 9340 + id do certificado
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
+ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA = "Sessões", "CNPJs", "Procurar", "Fila"
+INTERVALO_FILA_MS = 2000           # atualização da fila / das buscas em andamento
+CLIENTE          = f"{os.getenv('USERNAME') or os.getenv('USER') or '?'}@{platform.node()}"
 ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
 RE_CNPJ          = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
 
@@ -160,8 +168,19 @@ class Api:
     def credenciais(self, session_id: int) -> dict:
         return self._req("GET", f"/sessions/{session_id}/credenciais", timeout=15)
 
-    def consultar(self, documento: str) -> dict:
-        return self._req("GET", f"/cnpj/{so_digitos(documento)}", timeout=600)
+    def criar_jobs(self, documentos: list[str], forcar: bool) -> dict:
+        return self._req("POST", "/cnpj/jobs", json={"cnpjs": documentos, "forcar": forcar, "cliente": CLIENTE},
+                         timeout=60)
+
+    def jobs(self, ids: list[str] | None = None, limite: int = 500) -> dict:
+        params = {"ids": ",".join(ids)} if ids else {"limite": limite}
+        return self._req("GET", "/cnpj/jobs", params=params, timeout=15)
+
+    def limpar_jobs(self) -> dict:
+        return self._req("DELETE", "/cnpj/jobs/concluidos", timeout=15)
+
+    def espelho(self) -> list[dict]:
+        return self._req("GET", "/cnpjs", timeout=60)["cnpjs"]
 
 
 api = Api(CONFIG["api_url"], CONFIG["api_secret"])
@@ -404,6 +423,56 @@ def formatar_data(iso: str | None) -> str:
     return dt.astimezone().strftime("%d/%m %H:%M")
 
 
+def formatar_hora(iso: str | None) -> str:
+    texto = formatar_data(iso)
+    return texto.split(" ")[-1] if texto != "—" else ""
+
+
+def _norm(t) -> str:
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
+    return " ".join(t.lower().split())
+
+
+RE_DOCUMENTO = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2}")
+
+
+def extrair_documentos(texto: str) -> list[str]:
+    """CNPJs/CPFs (com ou sem pontuação) de um texto qualquer, sem repetir, na ordem."""
+    vistos, docs = set(), []
+    for m in RE_DOCUMENTO.findall(texto or ""):
+        d = so_digitos(m)
+        if len(d) in (11, 14) and d not in vistos:
+            vistos.add(d)
+            docs.append(d)
+    return docs
+
+
+def filtrar_espelho(linhas: list[dict], q: str) -> list[dict]:
+    """Mesmo filtro da API (GET /api/cnpjs?q=): dígitos → CNPJ; texto → empresa ou certificado."""
+    q = (q or "").strip()
+    if not q:
+        return linhas
+    digitos, texto = so_digitos(q), _norm(q)
+    if len(digitos) >= 3 and len(digitos) >= len(q.replace(" ", "")) * 0.6:
+        return [e for e in linhas if digitos in e["digitos"]]
+    return [e for e in linhas if texto in _norm(e.get("nome")) or
+            any(texto in _norm(x["empresa"]) or texto in _norm(x["certificado"]["nome"]) for x in e["certificados"])]
+
+
+def rotulo_job(j: dict) -> tuple[str, str]:
+    """(texto do status, tag de cor) de um job da fila."""
+    if j["status"] == "fila":
+        return f"Na fila (#{j.get('posicao') or '?'})", "neutro"
+    if j["status"] == "rodando":
+        return f"Buscando… {j.get('etapa') or ''}".strip(), "rodando"
+    if j["status"] == "erro":
+        return "Erro", "ruim"
+    r = j.get("resultado") or {}
+    if r.get("encontrado"):
+        return "✓ Encontrado" + ("" if r.get("completo") else " (parcial)"), "ok"
+    return "✗ Não encontrado" + ("" if r.get("completo") else " (parcial)"), "ruim"
+
+
 ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa", COR_INATIVA),
                  "sem_login": ("○ Sem login", COR_NEUTRA)}
 
@@ -414,58 +483,173 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"Receita — Sessões dos certificados  ·  API {CONFIG['api_url']}")
-        self.geometry("1140x720")
-        self.minsize(860, 520)
-        self._ocupado   = False
-        self._login     = None          # ChromeLogin em andamento
+        self.geometry("1180x760")
+        self.minsize(900, 560)
+        self._ocupado    = False
+        self._login      = None          # ChromeLogin em andamento
         self._login_cert = None
         self._capturando = False
-        self._fila      = []            # certificados esperando login ("Logar inativos")
-        self._sessions  = []
+        self._fila       = []            # certificados esperando login ("Logar inativos")
+        self._sessions   = []
+        self._espelho    = []            # GET /api/cnpjs
+        self._espelho_ts = 0.0
+        self._espelho_sujo = True
+        self._minhas     = {}            # job_id → job (buscas pedidas por este app, aba Procurar)
+        self._consultando_fila = False
+        self._filtro_after = None
 
         topo = ctk.CTkFrame(self, fg_color="transparent")
-        topo.pack(fill="x", padx=16, pady=(14, 4))
+        topo.pack(fill="x", padx=16, pady=(12, 0))
         ctk.CTkLabel(topo, text="Sessões da Receita Federal",
                      font=ctk.CTkFont(size=18, weight="bold")).pack(side="left")
         ctk.CTkButton(topo, text="⚙ Secret", width=80, fg_color="gray40", hover_color="gray30",
-                      command=lambda: self.pedir_secret("Informe o API_SECRET da API.")).pack(side="right", padx=(6, 0))
-        ctk.CTkButton(topo, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right")
-        ctk.CTkButton(topo, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="right", padx=6)
-        ctk.CTkButton(topo, text="Logar inativos", width=120, fg_color=COR_LOGAR,
-                      command=self.logar_inativos).pack(side="right")
+                      command=lambda: self.pedir_secret("Informe o API_SECRET da API.")).pack(side="right")
 
+        # Barra do login: fica fora das abas para o "Capturar sessão" estar sempre à mão
         barra = ctk.CTkFrame(self)
-        barra.pack(fill="x", padx=16, pady=(6, 0))
+        barra.pack(fill="x", padx=16, pady=(8, 0))
         self._login_info = ctk.CTkLabel(barra, text="Nenhum login em andamento.", anchor="w", text_color="gray55")
-        self._login_info.pack(side="left", fill="x", expand=True, padx=12, pady=10)
-        self._btn_cancelar = ctk.CTkButton(barra, text="Cancelar", width=90, fg_color="gray40",
+        self._login_info.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        self._btn_cancelar = ctk.CTkButton(barra, text="Cancelar", width=90, fg_color=COR_DESATIVADO,
                                            hover_color="gray30", state="disabled", command=self.cancelar_login)
         self._btn_cancelar.pack(side="right", padx=(6, 12))
         self._btn_capturar = ctk.CTkButton(barra, text="Capturar sessão", width=150, fg_color=COR_DESATIVADO,
                                            hover_color="#24804a", state="disabled", command=self.capturar_sessao)
         self._btn_capturar.pack(side="right")
 
-        busca = ctk.CTkFrame(self)
-        busca.pack(fill="x", padx=16, pady=6)
-        ctk.CTkLabel(busca, text="CNPJ:").pack(side="left", padx=(12, 6), pady=10)
-        self._cnpj = ctk.CTkEntry(busca, width=220, placeholder_text="00.000.000/0001-00")
-        self._cnpj.pack(side="left", pady=10)
-        self._cnpj.bind("<Return>", lambda _e: self.consultar())
-        ctk.CTkButton(busca, text="Consultar", width=110, command=self.consultar).pack(side="left", padx=8)
-        self._resposta = ctk.CTkLabel(busca, text="Pergunte em qual certificado um CNPJ está autorizado.",
-                                      anchor="w", justify="left", wraplength=560)
-        self._resposta.pack(side="left", fill="x", expand=True, padx=8)
+        self._abas = ctk.CTkTabview(self, command=self._ao_trocar_aba)
+        try:
+            self._abas._segmented_button.configure(font=ctk.CTkFont(size=14, weight="bold"))
+        except Exception:
+            pass   # aparência apenas
+        self._abas.pack(fill="both", expand=True, padx=16, pady=(4, 0))
+        self._estilo_tabelas()
+        self._montar_aba_sessoes(self._abas.add(ABA_SESSOES))
+        self._montar_aba_cnpjs(self._abas.add(ABA_CNPJS))
+        self._montar_aba_procurar(self._abas.add(ABA_PROCURAR))
+        self._montar_aba_fila(self._abas.add(ABA_FILA))
+        self._abas.set(ABA_SESSOES)
 
-        self._lista = ctk.CTkScrollableFrame(self)
-        self._lista.pack(fill="both", expand=True, padx=16, pady=6)
-
-        self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1000)
-        self._status.pack(fill="x", padx=18, pady=(0, 10))
+        self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1100)
+        self._status.pack(fill="x", padx=18, pady=(4, 8))
 
         if CONFIG["api_secret"]:
             self.carregar()
         else:
             self.after(300, lambda: self.pedir_secret("Primeiro uso: informe o API_SECRET da API."))
+        self.after(INTERVALO_FILA_MS, self._tick_fila)
+
+    # ── Abas: montagem ────────────────────────────────────────────────────────
+
+    def _montar_aba_sessoes(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 4))
+        ctk.CTkButton(barra, text="Logar inativos", width=120, fg_color=COR_LOGAR,
+                      command=self.logar_inativos).pack(side="left")
+        ctk.CTkButton(barra, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="left", padx=6)
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="left")
+        self._lista = ctk.CTkScrollableFrame(aba)
+        self._lista.pack(fill="both", expand=True)
+
+    def _montar_aba_cnpjs(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 6))
+        self._busca = ctk.CTkEntry(barra, width=360,
+                                   placeholder_text="Buscar por CNPJ/CPF ou nome (empresa ou certificado)")
+        self._busca.pack(side="left")
+        self._busca.bind("<KeyRelease>", lambda _e: self._agendar_filtro())
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100,
+                      command=lambda: self.carregar_espelho(forcar=True)).pack(side="left", padx=6)
+        ctk.CTkButton(barra, text="Procurar de novo (forçado) os selecionados", width=280, fg_color=COR_LOGAR,
+                      command=self.reprocurar_selecionados).pack(side="right")
+        self._espelho_info = ctk.CTkLabel(aba, text="", anchor="w", text_color="gray60")
+        self._espelho_info.pack(fill="x")
+        self._tab_cnpjs = self._tabela(aba, [
+            ("documento", "CNPJ / CPF", 150), ("empresa", "Empresa", 330), ("certificado", "Certificado", 170),
+            ("validade", "Validade", 90), ("situacao", "Situação", 90), ("lido", "Lido do certificado", 150),
+            ("consultado", "Última busca", 130)])
+
+    def _montar_aba_procurar(self, aba):
+        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text=(
+            "Cole um ou mais CNPJs/CPFs (um por linha, ou separados por vírgula/espaço) ou importe um arquivo. "
+            "Cada um vira um job na fila; o resultado aparece aqui embaixo assim que fica pronto "
+            "e a aba CNPJs é atualizada.")).pack(fill="x")
+        self._texto_busca = ctk.CTkTextbox(aba, height=90)
+        self._texto_busca.pack(fill="x", pady=6)
+        self._texto_busca.bind("<KeyRelease>", lambda _e: self._contar_documentos())
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x")
+        ctk.CTkButton(barra, text="Importar arquivo...", width=140, fg_color="gray40", hover_color="gray30",
+                      command=self.importar_arquivo).pack(side="left")
+        self._forcar = ctk.CTkCheckBox(barra, text="Forçar: ler os certificados de novo agora "
+                                                   "(não usa o que já está na aba CNPJs)")
+        self._forcar.select()
+        self._forcar.pack(side="left", padx=12)
+        ctk.CTkButton(barra, text="Limpar lista", width=100, fg_color="gray40", hover_color="gray30",
+                      command=self.limpar_minhas).pack(side="right")
+        self._btn_enfileirar = ctk.CTkButton(barra, text="Colocar na fila", width=140, fg_color=COR_ATIVA,
+                                             hover_color="#24804a", command=self.enfileirar)
+        self._btn_enfileirar.pack(side="right", padx=6)
+        self._docs_info = ctk.CTkLabel(aba, text="Nenhum documento reconhecido.", anchor="w", text_color="gray60")
+        self._docs_info.pack(fill="x", pady=(4, 0))
+        self._tab_minhas = self._tabela(aba, [
+            ("documento", "CNPJ / CPF", 150), ("status", "Status", 210), ("certificado", "Certificado", 170),
+            ("empresa", "Empresa", 300), ("validade", "Validade", 90), ("situacao", "Situação", 90),
+            ("quando", "Concluído", 110)])
+
+    def _montar_aba_fila(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 6))
+        self._fila_info = ctk.CTkLabel(barra, text="Fila: —", anchor="w", font=ctk.CTkFont(weight="bold"))
+        self._fila_info.pack(side="left")
+        ctk.CTkButton(barra, text="Limpar concluídos", width=140, fg_color="gray40", hover_color="gray30",
+                      command=self.limpar_concluidos).pack(side="right")
+        self._tab_fila = self._tabela(aba, [
+            ("pos", "#", 45), ("documento", "CNPJ / CPF", 150), ("status", "Status", 210),
+            ("forcado", "Forçado", 70), ("cliente", "Pedido por", 140), ("criado", "Pedido em", 90),
+            ("duracao", "Duração", 70), ("resultado", "Resultado", 420)])
+
+    # ── Tabelas (ttk.Treeview: aguenta milhares de linhas) ───────────────────
+
+    def _estilo_tabelas(self):
+        escuro = ctk.get_appearance_mode() == "Dark"
+        try:
+            escala = self._get_widget_scaling()
+        except Exception:
+            escala = 1.0
+        estilo = ttk.Style(self)
+        estilo.theme_use("clam")
+        fundo, texto, cabeca = ("#2b2b2b", "#dce4ee", "#1f1f1f") if escuro else ("#ffffff", "#1a1a1a", "#e3e3e3")
+        estilo.configure("Treeview", background=fundo, fieldbackground=fundo, foreground=texto,
+                         rowheight=int(26 * escala), borderwidth=0, font=("Segoe UI", 10))
+        estilo.configure("Treeview.Heading", background=cabeca, foreground=texto, relief="flat",
+                         font=("Segoe UI", 10, "bold"))
+        estilo.map("Treeview", background=[("selected", "#1f6aa5")], foreground=[("selected", "#ffffff")])
+        estilo.map("Treeview.Heading", background=[("active", cabeca)])
+        self._cores_tag = {"ok": "#2e9e5b" if escuro else "#1e7a44", "ruim": "#e05a4a" if escuro else "#b03020",
+                           "neutro": "gray60", "rodando": "#4aa3e0" if escuro else "#1a6aad"}
+
+    def _tabela(self, pai, colunas: list[tuple]) -> ttk.Treeview:
+        quadro = ctk.CTkFrame(pai, fg_color="transparent")
+        quadro.pack(fill="both", expand=True, pady=(6, 0))
+        tabela = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", selectmode="extended")
+        for chave, titulo, largura in colunas:
+            tabela.heading(chave, text=titulo, anchor="w")
+            tabela.column(chave, width=largura, minwidth=40, anchor="w", stretch=chave in ("empresa", "resultado"))
+        rolagem = ctk.CTkScrollbar(quadro, command=tabela.yview)
+        tabela.configure(yscrollcommand=rolagem.set)
+        rolagem.pack(side="right", fill="y")
+        tabela.pack(side="left", fill="both", expand=True)
+        for tag, cor in self._cores_tag.items():
+            tabela.tag_configure(tag, foreground=cor)
+        return tabela
+
+    def _ao_trocar_aba(self):
+        aba = self._abas.get()
+        if aba == ABA_CNPJS and (self._espelho_sujo or time.time() - self._espelho_ts > 60):
+            self.carregar_espelho()
+        elif aba in (ABA_FILA, ABA_PROCURAR):
+            self._tick_fila(agendar=False)
 
     def pedir_secret(self, motivo: str):
         """Pede o secret, grava no .env ao lado do app e recarrega a lista."""
@@ -594,27 +778,190 @@ class App(ctk.CTk):
             self._exibir(res, erro)
         self.em_thread(api.verificar_todas, fim)
 
-    # ── Consultar CNPJ ────────────────────────────────────────────────────────
+    # ── Aba CNPJs (espelho) ──────────────────────────────────────────────────
 
-    def consultar(self):
-        doc = so_digitos(self._cnpj.get())
-        if len(doc) not in (11, 14):
-            self._resposta.configure(text="Digite um CNPJ (14 dígitos) ou CPF (11 dígitos).", text_color=COR_INATIVA)
-            return
-        if not self._ocupar():
-            return
-        self._resposta.configure(text="Consultando... (a API confere as sessões e lê as autorizações)",
-                                 text_color="gray60")
+    def carregar_espelho(self, forcar: bool = False):
+        self._espelho_info.configure(text="Carregando o espelho da API...")
 
         def fim(res, erro):
-            self._ocupado = False
             if erro:
-                self._resposta.configure(text=f"Erro: {erro}", text_color=COR_INATIVA)
+                self._espelho_info.configure(text=f"Erro ao carregar os CNPJs: {erro}")
                 return
-            cor = COR_ATIVA if res["encontrado"] else (COR_INATIVA if not res["completo"] else "gray70")
-            self._resposta.configure(text=res["mensagem"], text_color=cor)
-            self.carregar()
-        self.em_thread(lambda: api.consultar(doc), fim)
+            self._espelho, self._espelho_ts, self._espelho_sujo = res, time.time(), False
+            self._aplicar_filtro()
+        self.em_thread(api.espelho, fim)
+
+    def _agendar_filtro(self):
+        if self._filtro_after:
+            self.after_cancel(self._filtro_after)
+        self._filtro_after = self.after(250, self._aplicar_filtro)
+
+    def _aplicar_filtro(self):
+        self._filtro_after = None
+        linhas = filtrar_espelho(self._espelho, self._busca.get())
+        t = self._tab_cnpjs
+        t.delete(*t.get_children())
+        for e in linhas:
+            consultado = formatar_data(e.get("consultado_em"))
+            if not e["certificados"]:
+                aviso = " (sessões inativas na busca)" if e.get("sessoes_inativas") else ""
+                t.insert("", "end", iid=f"{e['digitos']}|0", tags=("ruim",), values=(
+                    e["documento"], e.get("nome") or "—", "não encontrado" + aviso, "", "", "", consultado))
+                continue
+            for x in e["certificados"]:
+                cert = x["certificado"]["nome"] + ("" if x["sessao_ativa"] else " (sessão inativa)")
+                tag = "ok" if (x["situacao"] or "").lower() == "ativa" and x["sessao_ativa"] else "neutro"
+                t.insert("", "end", iid=f"{e['digitos']}|{x['certificado']['id']}", tags=(tag,), values=(
+                    e["documento"], x["empresa"] or "—", cert, x["validade"] or "", x["situacao"] or "",
+                    formatar_data(x.get("lido_em")), consultado))
+        achados = sum(1 for e in self._espelho if e["encontrado"])
+        filtro = self._busca.get().strip()
+        self._espelho_info.configure(text=(
+            f"{len(linhas)} de {len(self._espelho)} documentos" if filtro else
+            f"{len(self._espelho)} documentos · {achados} em algum certificado") +
+            f" · espelho de {datetime.now():%H:%M:%S}. As listas são relidas a cada verificação/busca.")
+
+    def reprocurar_selecionados(self):
+        docs = sorted({iid.split("|")[0] for iid in self._tab_cnpjs.selection()})
+        if not docs:
+            self.status("Selecione uma ou mais linhas na aba CNPJs (Ctrl/Shift + clique).")
+            return
+        self._enviar_jobs(docs, forcar=True)
+
+    # ── Aba Procurar ─────────────────────────────────────────────────────────
+
+    def _contar_documentos(self):
+        docs = extrair_documentos(self._texto_busca.get("1.0", "end"))
+        self._docs_info.configure(text=f"{len(docs)} documento(s) reconhecido(s)." if docs
+                                  else "Nenhum documento reconhecido.")
+        return docs
+
+    def importar_arquivo(self):
+        caminho = filedialog.askopenfilename(title="Arquivo com CNPJs/CPFs",
+                                             filetypes=[("Texto/CSV", "*.txt *.csv"), ("Todos", "*.*")])
+        if not caminho:
+            return
+        try:
+            texto = Path(caminho).read_text(encoding="utf-8-sig", errors="replace")
+        except OSError as e:
+            return messagebox.showerror("Importar", str(e))
+        self._texto_busca.insert("end", "\n" + texto)
+        self._contar_documentos()
+
+    def enfileirar(self):
+        docs = self._contar_documentos()
+        if not docs:
+            self.status("Nenhum CNPJ/CPF reconhecido no texto.")
+            return
+        self._enviar_jobs(docs, forcar=bool(self._forcar.get()), limpar_texto=True)
+
+    def _enviar_jobs(self, docs: list[str], forcar: bool, limpar_texto: bool = False):
+        self.status(f"Colocando {len(docs)} documento(s) na fila...")
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro ao colocar na fila: {erro}")
+                return messagebox.showerror("Fila", str(erro))
+            novos = res["criados"] + res["reaproveitados"]
+            for j in novos:
+                self._minhas[j["id"]] = j
+            if limpar_texto:
+                self._texto_busca.delete("1.0", "end")
+                self._contar_documentos()
+            self._render_minhas()
+            msg = f"{len(res['criados'])} na fila" + (f", {len(res['reaproveitados'])} já estavam na fila"
+                                                       if res["reaproveitados"] else "")
+            if res["invalidos"]:
+                msg += f", {len(res['invalidos'])} inválido(s): {', '.join(res['invalidos'][:5])}"
+            self.status(msg + ". Os resultados aparecem na aba Procurar; a fila geral está na aba Fila.")
+            self._abas.set(ABA_PROCURAR)
+            self._tick_fila(agendar=False)
+        self.em_thread(lambda: api.criar_jobs(docs, forcar), fim)
+
+    def limpar_minhas(self):
+        self._minhas = {i: j for i, j in self._minhas.items() if j["status"] in ("fila", "rodando")}
+        self._render_minhas()
+
+    def _render_minhas(self):
+        t = self._tab_minhas
+        t.delete(*t.get_children())
+        for j in self._minhas.values():
+            st, tag = rotulo_job(j)
+            r = (j.get("resultado") or {}).get("resultados") or []
+            prim = r[0] if r else {}
+            certs = ", ".join(x["certificado"]["nome"] for x in r)
+            t.insert("", "end", iid=j["id"], tags=(tag,), values=(
+                j["documento"], st, certs or ("—" if j["status"] == "ok" else ""), prim.get("empresa") or "",
+                prim.get("validade") or "", prim.get("situacao") or "", formatar_data(j.get("terminado_em"))))
+
+    # ── Aba Fila (tempo real) ────────────────────────────────────────────────
+
+    def _tick_fila(self, agendar: bool = True):
+        if agendar:
+            self.after(INTERVALO_FILA_MS, self._tick_fila)
+        if self._consultando_fila or not CONFIG["api_secret"]:
+            return
+        aba = self._abas.get()
+        pendentes = [i for i, j in self._minhas.items() if j["status"] in ("fila", "rodando")]
+        if aba != ABA_FILA and not pendentes:
+            return
+        self._consultando_fila = True
+
+        def trabalho():
+            geral = api.jobs(limite=500) if aba == ABA_FILA else None
+            minhas = api.jobs(ids=pendentes[:150]) if pendentes else None
+            return geral, minhas
+
+        def fim(res, erro):
+            self._consultando_fila = False
+            if erro:
+                self._fila_info.configure(text=f"Fila: erro ao consultar a API — {erro}")
+                return
+            geral, minhas = res
+            if geral:
+                self._render_fila(geral)
+            atualizou = False
+            for fonte in (minhas, geral):
+                for j in (fonte or {}).get("jobs", []):
+                    if j["id"] in self._minhas:
+                        if self._minhas[j["id"]]["status"] in ("fila", "rodando") and j["status"] in ("ok", "erro"):
+                            self._espelho_sujo = True
+                        self._minhas[j["id"]] = j
+                        atualizou = True
+            if atualizou:
+                self._render_minhas()
+                restantes = sum(1 for j in self._minhas.values() if j["status"] in ("fila", "rodando"))
+                if not restantes and self._espelho_sujo and self._abas.get() == ABA_CNPJS:
+                    self.carregar_espelho()
+        self.em_thread(trabalho, fim)
+
+    def _render_fila(self, dados: dict):
+        c = dados["contagem"]
+        self._fila_info.configure(text=(
+            f"Na fila: {c['fila']}   ·   Rodando: {c['rodando']}   ·   Concluídos: {c['ok']}   ·   "
+            f"Erros: {c['erro']}   ·   {dados.get('workers', '?')} buscas ao mesmo tempo   "
+            f"(atualizado {datetime.now():%H:%M:%S})"))
+        t = self._tab_fila
+        selecao = set(t.selection())
+        t.delete(*t.get_children())
+        for j in dados["jobs"]:
+            st, tag = rotulo_job(j)
+            res = j.get("resultado") or {}
+            texto = j.get("erro") or (res.get("mensagem") or "").replace("\n", " ")
+            t.insert("", "end", iid=j["id"], tags=(tag,), values=(
+                j.get("posicao") or "", j["documento"], st, "sim" if j["forcar"] else "não", j.get("cliente") or "—",
+                formatar_hora(j.get("criado_em")), f"{j['duracao_s']}s" if j.get("duracao_s") is not None else "",
+                texto))
+        for iid in selecao & set(t.get_children()):
+            t.selection_add(iid)
+
+    def limpar_concluidos(self):
+        def fim(res, erro):
+            if erro:
+                return self.status(f"Erro: {erro}")
+            self.status(f"{res['removidos']} job(s) concluído(s) removidos da fila.")
+            self._tick_fila(agendar=False)
+        self.em_thread(api.limpar_jobs, fim)
 
     # ── Login ─────────────────────────────────────────────────────────────────
     #   Logar → abre o Chrome → operador faz o login gov.br → clica em "Capturar sessão"
@@ -625,7 +972,8 @@ class App(ctk.CTk):
         self._login_info.configure(text=texto, text_color=("gray10", "gray90") if ativo else "gray55")
         self._btn_capturar.configure(state="normal" if ativo else "disabled",
                                      fg_color=COR_ATIVA if ativo else COR_DESATIVADO)
-        self._btn_cancelar.configure(state="normal" if ativo else "disabled")
+        self._btn_cancelar.configure(state="normal" if ativo else "disabled",
+                                     fg_color="gray40" if ativo else COR_DESATIVADO)
 
     def logar_inativos(self):
         pendentes = [s["certificado"] for s in self._sessions if not s["ativa"]]

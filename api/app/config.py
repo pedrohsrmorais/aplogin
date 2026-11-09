@@ -52,5 +52,7 @@ USER_AGENT_PADRAO = os.getenv(
 # ── Regras ───────────────────────────────────────────────────────────────────
 # Consulta de CNPJ reaproveita a lista "Recebidas" lida há menos que isso (0 = sempre lê de novo).
 CONSULTA_CACHE_S      = _int("CONSULTA_CACHE_S", 120)
+# Buscas de CNPJ processadas ao mesmo tempo pela fila (POST /api/cnpj/jobs).
+CONSULTA_WORKERS      = _int("CONSULTA_WORKERS", 4)
 # Verificação periódica das sessões ativas (mantém a sessão viva). 0 = desligado.
 KEEPALIVE_INTERVALO_S = _int("KEEPALIVE_INTERVALO_S", 600)

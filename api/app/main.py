@@ -25,11 +25,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import certificados, config, consulta, cookies, espelho, jobs, navegador, session_status, store
+from . import certificados, config, consulta, cookies, espelho, jobs, logs, navegador, session_status, store
 from .rpa_proc import agendador as rpa_agendador
 from .rpa_proc import rotas as rpa_rotas
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logs.configurar()                  # log técnico: memória (GET /api/logs) + DATA_DIR/logs/api.log
 logger = logging.getLogger("api")
 
 
@@ -68,9 +69,9 @@ async def lifespan(_app: FastAPI):
         await navegador.encerrar()
 
 
-VERSAO   = "2.3.0"
+VERSAO   = "2.4.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc"]
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
@@ -119,6 +120,14 @@ def _resumo(cert: dict, sessao: dict) -> dict:
 @app.get("/api/health")
 async def health():
     return {"ok": True, "status": "online", "versao": VERSAO, "recursos": RECURSOS, "timestamp": store.agora_iso()}
+
+
+@app.get("/api/logs", dependencies=[Depends(autenticar)])
+async def ver_logs(desde: int = 0, nivel: str = "DEBUG", modulo: str | None = None, q: str | None = None,
+                   limite: int = 1000):
+    """Log técnico de tudo que roda na API (sub-aba Logs do app). nivel = mínimo (DEBUG, INFO, WARNING, ERROR)."""
+    return {"ok": True, "ultimo": logs.ultimo_seq(), "modulos": logs.modulos(),
+            "logs": logs.consultar(desde, nivel, modulo, q, min(limite, 5000))}
 
 
 @app.get("/api/certificados", dependencies=[Depends(autenticar)])

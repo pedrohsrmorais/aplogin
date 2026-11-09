@@ -178,6 +178,16 @@ class Api:
             raise RuntimeError(erro)
         return corpo
 
+    def baixar(self, caminho: str, timeout: float = 30) -> bytes:
+        """Arquivo cru da API (ex.: print de erro do RPA Proc)."""
+        try:
+            r = requests.get(f"{self.url}/api{caminho}", timeout=timeout, headers={"x-api-secret": self.secret})
+        except requests.RequestException as e:
+            raise RuntimeError(f"sem conexão com a API em {self.url}: {e}") from None
+        if r.status_code >= 400:
+            raise RuntimeError(f"HTTP {r.status_code} ao baixar {caminho}")
+        return r.content
+
     def sessions(self) -> list[dict]:
         return self._req("GET", "/sessions", timeout=10)["sessions"]
 
@@ -517,7 +527,7 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 # ── Interface ─────────────────────────────────────────────────────────────────
 
 PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA, ABA_RPA]
-RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc"}
+RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc", "logs"}
 
 
 def saudacao(nome: str) -> str:

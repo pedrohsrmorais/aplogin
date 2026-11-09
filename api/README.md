@@ -75,6 +75,12 @@ anterior terminou há `intervalo_min` minutos. "Executar agora" ignora a janela.
 - `resultados/<execução>.jsonl`: cada procuração, com a linha gravada ou que seria gravada e as diferenças.
 - `debug_pdfs/`: PDFs com texto insuficiente.
 
+**OCR:** a cascata é a mesma do robô: fitz → pypdf → Tesseract em português a 300 dpi. Só sobe de nível
+se o texto ainda for insuficiente, e uma página que falha no OCR não descarta as outras. A versão do
+Tesseract aparece no Painel; no Docker (Ubuntu 22.04) é a 4.1, e no Windows o robô antigo usa a do instalador
+UB Mannheim. Erros do RPA guardam o print e o HTML da página em `/data/rpa_proc/anexos/` (rota
+`GET /api/rpa-proc/anexos/{execução}/{arquivo}`).
+
 Rotas: `GET /api/rpa-proc/status` · `PUT /config` · `POST /executar` · `POST /parar` ·
 `GET /execucoes` · `GET /execucoes/{id}/resultados` · `GET /eventos?desde=&execucao=&nivel=` ·
 `DELETE /cache?modo=`. Variáveis: veja a seção RPA Proc do `.env.example`.
@@ -87,6 +93,7 @@ O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
 | Método | Rota | O que faz |
 |---|---|---|
 | GET  | `/api/health` | Saúde + `versao` e `recursos` (o app avisa quando a API está desatualizada) |
+| GET  | `/api/logs` | Log técnico de tudo que roda na API (`?desde=&nivel=DEBUG\|INFO\|WARNING\|ERROR&modulo=&q=`). Também em `/data/logs/api.log` |
 | GET  | `/api/certificados` | Os 9 certificados |
 | GET  | `/api/sessions` | Status salvo de cada sessão (não abre a página) |
 | POST | `/api/sessions/status` | Verifica todas agora |

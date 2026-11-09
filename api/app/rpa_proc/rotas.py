@@ -11,15 +11,17 @@ Rotas do RPA Proc (/api/rpa-proc/...). Todas exigem o x-api-secret.
   GET    /api/rpa-proc/execucoes/{id}            uma execução
   GET    /api/rpa-proc/execucoes/{id}/resultados cada procuração processada (dados + ação no banco)
   GET    /api/rpa-proc/eventos?desde=&execucao=&nivel=   linha do tempo (para acompanhar ao vivo)
+  GET    /api/rpa-proc/anexos/{exec}/{arquivo}   print/HTML do navegador no momento de um erro
   DELETE /api/rpa-proc/cache?modo=simulacao      esquece o que já foi processado (re-processa tudo)
 """
 
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agendador, registro
+from . import agendador, depuracao, registro
 
 router = APIRouter(prefix="/api/rpa-proc", tags=["rpa_proc"])
 
@@ -100,6 +102,15 @@ async def resultados(exec_id: str):
 async def eventos(desde: int = 0, execucao: str | None = None, nivel: str | None = None, limite: int = 500):
     return {"ok": True, "ultimo": registro.ultimo_seq(),
             "eventos": registro.eventos(desde, execucao, nivel, min(limite, 5000))}
+
+
+@router.get("/anexos/{execucao}/{arquivo}")
+async def anexo(execucao: str, arquivo: str):
+    """Print (.png) ou HTML da página no momento de um erro (aparece na sub-aba Logs)."""
+    caminho = depuracao.caminho(f"{execucao}/{arquivo}")
+    if not caminho:
+        raise HTTPException(404, "anexo não encontrado")
+    return FileResponse(caminho)
 
 
 @router.delete("/cache")

@@ -119,6 +119,17 @@ procurados e não encontrados.
 - **Resultados:** cada procuração processada, com os serviços, a data da procuração e o que aconteceu
   no banco: gravado, inseriria, atualizaria (quais campos) ou igual. Clicar mostra a linha completa.
 
+- **Logs:** log técnico de **tudo** que roda na API, ao vivo. Inclui:
+  - o passo a passo do RPA: página aberta, aba, filtro, paginação, modal, por qual via o PDF chegou, método de
+    leitura (fitz, pypdf ou OCR) e quantos caracteres, tempo de cada etapa;
+  - cada SELECT, UPSERT e UPDATE no banco, com o resultado;
+  - as sessões, a fila de buscas e o servidor.
+
+  Filtra por nível (tudo, info, avisos, erros), módulo e texto. Erros trazem o **traceback completo** (⚠).
+  Os do RPA trazem o **print e o HTML** do que o navegador sem tela via no momento (📎, botão
+  "Ver print do erro"; o HTML pode ser salvo pela janela de detalhe). O mesmo log fica em `/data/logs/api.log`
+  na VM, com rotação de 5 arquivos de 5 MB.
+
 Para a troca do robô antigo:
 1. Deixe o RPA ligado em **Simulação** junto com o antigo.
 2. Confira em Resultados se as procurações aparecem como **"igual ao banco"**.

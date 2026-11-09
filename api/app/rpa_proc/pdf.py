@@ -6,10 +6,12 @@ PyMuPDF (fitz) → pypdf → OCR (Tesseract, português), escalando só se o tex
 insuficiente (_texto_pdf_suficiente). Funções síncronas (CPU): chame via asyncio.to_thread.
 """
 
+import functools
 import io
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -19,22 +21,28 @@ logger = logging.getLogger("rpa_proc.pdf")
 
 
 def _fitz(pdf_bytes: bytes) -> str:
+    """Igual ao _extrair_texto_fitz do RPA."""
     try:
         import fitz  # PyMuPDF
     except ImportError:
+        logger.debug("PyMuPDF (fitz) não instalado; pulando extração via fitz.")
         return ""
     try:
         with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            return "\n".join(p for p in (page.get_text("text") or "" for page in doc) if p)
+            texto = "\n".join(p for p in (page.get_text("text") or "" for page in doc) if p)
+        logger.info(f"Texto extraído via fitz ({len(texto)} caracteres).")
+        return texto
     except Exception as e:
-        logger.warning(f"fitz falhou: {e}")
+        logger.warning(f"Falha ao extrair texto via fitz: {e}")
         return ""
 
 
 def _pypdf(pdf_bytes: bytes) -> str:
+    """Igual ao _extrair_texto_pypdf do RPA."""
     try:
         from pypdf import PdfReader
     except ImportError:
+        logger.error("pypdf não instalado.")
         return ""
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -42,15 +50,19 @@ def _pypdf(pdf_bytes: bytes) -> str:
         for page in reader.pages:
             try:
                 partes.append(page.extract_text() or "")
-            except Exception:
-                pass
-        return "\n".join(p for p in partes if p)
+            except Exception as e:
+                logger.warning(f"Falha ao extrair página (pypdf): {e}")
+        texto = "\n".join(p for p in partes if p)
+        logger.info(f"Texto extraído via pypdf ({len(texto)} caracteres).")
+        return texto
     except Exception as e:
-        logger.warning(f"pypdf falhou: {e}")
+        logger.warning(f"Erro ao parsear o PDF (pypdf): {e}")
         return ""
 
 
 def ocr_disponivel() -> bool:
+    """Igual ao _configurar_tesseract do RPA: TESSERACT_CMD do .env ou o tesseract do PATH
+    (no Docker ele está no PATH: tesseract-ocr + tesseract-ocr-por)."""
     try:
         import pytesseract
     except ImportError:
@@ -65,42 +77,73 @@ def ocr_disponivel() -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=1)
+def versao_ocr() -> str | None:
+    """Versão do Tesseract e se tem português (calculada uma vez: o status é consultado a cada 2 s)."""
+    try:
+        import pytesseract
+        if not ocr_disponivel():
+            return None
+        idiomas = pytesseract.get_languages(config="")
+        return f"Tesseract {pytesseract.get_tesseract_version()} ({'por' if 'por' in idiomas else 'SEM por'})"
+    except Exception:
+        return None
+
+
 def _ocr(pdf_bytes: bytes, lang: str = "por", dpi: int = 300) -> str:
+    """Igual ao _ocr_pdf do RPA: cada página renderizada a 300 dpi e lida em português.
+    Uma página que falha não descarta as outras."""
     try:
         import fitz
         import pytesseract
         from PIL import Image
-    except ImportError:
+    except ImportError as e:
+        logger.warning(f"OCR indisponível (dependência Python ausente): {e}")
         return ""
     if not ocr_disponivel():
+        logger.warning("Binário do Tesseract não encontrado (idioma 'por'). Instale o Tesseract-OCR "
+                       "e/ou defina TESSERACT_CMD no .env. OCR ignorado.")
         return ""
     try:
         partes = []
         with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            for page in doc:
+            for i, page in enumerate(doc):
+                inicio = time.monotonic()
                 img = Image.open(io.BytesIO(page.get_pixmap(dpi=dpi).tobytes("png")))
-                partes.append(pytesseract.image_to_string(img, lang=lang) or "")
-        return "\n".join(p for p in partes if p)
+                try:
+                    partes.append(pytesseract.image_to_string(img, lang=lang) or "")
+                    logger.debug(f"OCR página {i}: {len(partes[-1])} caracteres em {time.monotonic() - inicio:.1f}s")
+                except Exception as e:
+                    logger.warning(f"Tesseract falhou na página {i}: {e}")
+        texto = "\n".join(p for p in partes if p)
+        logger.info(f"Texto extraído via OCR/Tesseract ({len(texto)} caracteres).")
+        return texto
     except Exception as e:
-        logger.warning(f"OCR falhou: {e}")
+        logger.warning(f"Falha no OCR do PDF: {e}")
         return ""
 
 
 def extrair_texto(pdf_bytes: bytes) -> tuple[str, str]:
-    """(texto, método): método = fitz | pypdf | ocr | insuficiente | sem_pdf."""
+    """(texto, método): método = fitz | pypdf | ocr | insuficiente | sem_pdf.
+    Mesma cascata do _extrair_texto_pdf_ativa do RPA: só sobe de nível se o texto ainda for
+    insuficiente, e só troca de texto se o novo for MAIOR."""
     if not pdf_bytes:
+        logger.warning("Não foi possível obter os bytes do PDF.")
         return "", "sem_pdf"
+    logger.debug(f"PDF recebido: {len(pdf_bytes)} bytes")
     texto, metodo = _fitz(pdf_bytes), "fitz"
     if not _texto_pdf_suficiente(texto):
         t = _pypdf(pdf_bytes)
         if len(t) > len(texto):
             texto, metodo = t, "pypdf"
     if not _texto_pdf_suficiente(texto):
+        logger.info("Texto insuficiente — acionando OCR (Tesseract/por)...")
         t = _ocr(pdf_bytes)
         if len(t) > len(texto):
             texto, metodo = t, "ocr"
     if not _texto_pdf_suficiente(texto):
         metodo = "insuficiente"
+    logger.debug(f"Extração do PDF: método final {metodo}, {len(texto)} caracteres")
     return texto, metodo
 
 

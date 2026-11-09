@@ -27,6 +27,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from uuid import uuid4
 
@@ -34,7 +35,7 @@ from playwright.async_api import async_playwright
 
 from .. import certificados, config, navegador, store
 from . import banco as banco_mod
-from . import pdf, portal, regras, registro
+from . import depuracao, pdf, portal, regras, registro
 from .certificados_proc import sessao_do_certificado
 
 logger = logging.getLogger("rpa_proc")
@@ -190,6 +191,9 @@ class Execucao:
                 dados={"por_situacao": por_fase, "pendentes": pendentes})
 
         ctx = await navegador.criar_contexto(browser, sessao)
+        page = None
+        logger.debug(f"[{self.id}] {cert['nome']}: contexto criado com {len(sessao.get('cookies') or [])} cookie(s), "
+                     f"user agent {'da sessão' if sessao.get('user_agent') else 'padrão'}")
         try:
             page = await ctx.new_page()
             await portal.abrir_recebidas(page, URL)
@@ -209,18 +213,25 @@ class Execucao:
         except portal.SessaoCaiu as e:
             entrada["status"] = "sessão caiu"
             self.conta("erros")
+            anexo = await depuracao.capturar(page, self.id, f"{cert['nome']}_sessao_caiu")
+            logger.error(f"[{self.id}] {cert['nome']}: a sessão caiu — {e}", extra={"anexo": anexo})
             self.ev(f"{cert['nome']}: a sessão caiu ({e}) — certificado interrompido.", nivel="erro",
-                    tipo="sessao", certificado=cert["nome"])
+                    tipo="sessao", certificado=cert["nome"], dados={"anexo": anexo} if anexo else None)
         except portal.PortalBloqueado as e:
             entrada["status"] = "portal bloqueou"
             self.conta("erros")
+            anexo = await depuracao.capturar(page, self.id, f"{cert['nome']}_portal_bloqueado")
+            logger.error(f"[{self.id}] {cert['nome']}: {e}", extra={"anexo": anexo})
             self.ev(f"{cert['nome']}: {e} — pulando para o próximo certificado.", nivel="erro",
-                    certificado=cert["nome"])
+                    certificado=cert["nome"], dados={"anexo": anexo} if anexo else None)
         except Exception as e:
             entrada["status"] = f"erro: {e}"[:120]
             self.conta("erros")
-            logger.exception("erro no certificado")
-            self.ev(f"{cert['nome']}: erro — {e}", nivel="erro", certificado=cert["nome"])
+            anexo = await depuracao.capturar(page, self.id, f"{cert['nome']}_erro")
+            logger.exception(f"[{self.id}] {cert['nome']}: erro no certificado (fase {self.info['atual'].get('fase')})",
+                             extra={"anexo": anexo})
+            self.ev(f"{cert['nome']}: erro — {e}", nivel="erro", certificado=cert["nome"],
+                    dados={"anexo": anexo} if anexo else None)
         finally:
             await ctx.close()
             self.salvar()
@@ -329,8 +340,10 @@ class Execucao:
         try:
             await asyncio.to_thread(self.banco.atualizar_status, cnpj, sessao, validade, "Ativa", cert_id, agora,
                                     self.origem_db)
+            logger.info(f"[{self.id}] banco UPDATE status=Ativa ok ({cnpj}, {sessao}, {validade})")
             self.ev(f"Banco: status de {documento} atualizado para Ativa.", nivel="acao", tipo="banco", **base)
         except Exception as e:
+            logger.exception(f"[{self.id}] banco UPDATE status=Ativa FALHOU ({cnpj}, {sessao}, {validade})")
             self.conta("erros")
             self.ev(f"Banco: falha ao atualizar o status de {documento} para Ativa: {e}", nivel="erro",
                     tipo="banco", **base)
@@ -361,6 +374,8 @@ class Execucao:
                     "situacao_servicos": registro.cache(self.modo)[registro.chave(cnpj, sessao, validade)]
                     .get("situacao_servicos")}
 
+        inicio_item = time.monotonic()
+        logger.debug(f"[{self.id}] [{fase}] item: {nome} ({documento}) val. {validade}")
         try:
             metodo = "modal"
             lista, texto = [], ""
@@ -378,7 +393,10 @@ class Execucao:
             raise
         except Exception as e:
             self.conta("erros")
-            self.ev(f"[{fase}] {nome} ({documento}): falha ao abrir o documento — {e}", nivel="erro", **base)
+            anexo = await depuracao.capturar(page, self.id, f"{fase}_{cnpj}_documento")
+            logger.exception(f"[{self.id}] [{fase}] {documento}: falha ao abrir o documento", extra={"anexo": anexo})
+            self.ev(f"[{fase}] {nome} ({documento}): falha ao abrir o documento — {e}", nivel="erro", **base,
+                    dados={"anexo": anexo} if anexo else None)
             try:
                 await page.keyboard.press("Escape")
             except Exception:
@@ -401,10 +419,14 @@ class Execucao:
         # Banco: ler o que existe (comparação / proteção)
         atual, erro_leitura = None, None
         if self.banco:
+            t0 = time.monotonic()
             try:
                 atual = await asyncio.to_thread(self.banco.ler, linha["cnpj"], sessao, validade)
+                logger.debug(f"[{self.id}] banco SELECT ({linha['cnpj']}, {sessao}, {validade}): "
+                             f"{'linha existe' if atual else 'não existe'} ({time.monotonic() - t0:.2f}s)")
             except Exception as e:
                 erro_leitura = str(e)
+                logger.exception(f"[{self.id}] banco SELECT falhou ({linha['cnpj']}, {sessao}, {validade})")
         protegido = False
         if (self.proteger and atual and situacao.strip() in regras.SITUACOES_INCOMPLETAS
                 and (atual.get("todos_servicos") or atual.get("servicos"))):
@@ -424,13 +446,17 @@ class Execucao:
                        f"{len(linha['servicos'])} serviço(s), {len(linha['servicos_faltantes'])} faltante(s)")
         gravado, erro_gravar = False, None
         if self.modo == "producao":
+            t0 = time.monotonic()
             try:
                 await asyncio.to_thread(self.banco.upsert, [linha])
                 gravado = True
                 self.conta("gravados")
+                logger.info(f"[{self.id}] banco UPSERT ok ({linha['cnpj']}, {sessao}, {validade}) — {acao}"
+                            + (f" {', '.join(dif)}" if dif else "") + f" ({time.monotonic() - t0:.2f}s)")
             except Exception as e:
                 erro_gravar = str(e)
                 self.conta("erros")
+                logger.exception(f"[{self.id}] banco UPSERT FALHOU ({linha['cnpj']}, {sessao}, {validade})")
         else:
             self.conta({"inserir": "inseriria", "atualizar": "atualizaria", "igual": "igual"}.get(acao, "sem_comparacao"))
 
@@ -453,6 +479,8 @@ class Execucao:
         self.ev(f"[{fase}] {nome} ({documento}) val. {validade} — {resumo_serv} — {msg}"
                 + (" — serviços do banco PRESERVADOS (extração atual incompleta)" if protegido else ""),
                 nivel=nivel, tipo="item", **base, dados={"diferencas": dif} if dif else None)
+        logger.debug(f"[{self.id}] [{fase}] {documento}: {metodo}, situação '{situacao.splitlines()[0][:40] if situacao else ''}', "
+                     f"data {reg['Data_Procuracao'] or '—'}, ação {acao}, {time.monotonic() - inicio_item:.1f}s")
         registro.resultado(self.id, {
             "ts": registro.agora_iso(), "certificado": cert["nome"], "certificado_sessao": sessao, "fase": fase,
             "documento": documento, "nome": nome, "validade": validade, "metodo": metodo,

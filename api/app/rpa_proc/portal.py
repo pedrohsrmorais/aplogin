@@ -12,7 +12,9 @@ tabela é escopado em <app-tabela-recebidas>.
 
 import asyncio
 import base64
+import logging
 import re
+import time
 from pathlib import Path
 
 from playwright.async_api import expect
@@ -21,6 +23,7 @@ from ..autorizacoes import eh_login
 
 RE_DOC = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2}")
 RE_DATA = re.compile(r"\d{2}/\d{2}/\d{4}")
+logger = logging.getLogger("rpa_proc.portal")
 TEXTOS_BLOQUEIO = ("acessos simultâneos", "acesso simultâneo", "limite de acessos", "erro inesperado")
 
 
@@ -50,7 +53,11 @@ async def checar_pagina(page):
 
 async def abrir_recebidas(page, url: str, timeout_s: int = 45):
     """Abre a página com a sessão e entra na aba Recebidas (passo 4 do RPA)."""
-    await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
+    inicio = time.monotonic()
+    logger.debug(f"abrindo {url}")
+    resposta = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
+    logger.debug(f"página carregada: HTTP {resposta.status if resposta else '?'} → {page.url} "
+                 f"({time.monotonic() - inicio:.1f}s)")
     fim = asyncio.get_running_loop().time() + timeout_s
     aba = None
     while asyncio.get_running_loop().time() < fim:
@@ -69,6 +76,7 @@ async def abrir_recebidas(page, url: str, timeout_s: int = 45):
         await pausa(1)
     if not aba:
         raise RuntimeError("a página não mostrou a aba 'Recebidas'")
+    logger.debug(f"aba Recebidas encontrada ({time.monotonic() - inicio:.1f}s) — clicando")
     await aba.click()
     await pausa(2)
     try:
@@ -102,6 +110,7 @@ async def selecionar_situacao(page, sc, texto: str):
         await sel.locator(".ng-select-container").first.click()
         await painel.wait_for(state="visible", timeout=4000)
     await painel.get_by_text(texto, exact=True).first.click()
+    logger.debug(f"situação selecionada no filtro: {texto}")
     await pausa(0.5)
 
 
@@ -128,7 +137,9 @@ async def aplicar_filtro(sc) -> tuple[int, int, int]:
     except Exception:
         pass   # pode ser lista vazia ou mesmo total
     await pausa(1.0)
-    return await ler_indices(sc)
+    indices = await ler_indices(sc)
+    logger.debug(f"filtro aplicado: contador '{await texto_indices(sc)}' (antes: '{antes}')")
+    return indices
 
 
 async def setar_itens_por_pagina(page, sc, n: int = 100) -> bool:
@@ -149,8 +160,10 @@ async def setar_itens_por_pagina(page, sc, n: int = 100) -> bool:
         except Exception:
             pass
         await pausa(1.0)
+        logger.debug(f"itens por página: {n} (contador '{await texto_indices(sc)}')")
         return True
-    except Exception:
+    except Exception as e:
+        logger.warning(f"Falha ao ajustar itens por página para {n}: {e}")
         return False
 
 
@@ -185,7 +198,9 @@ async def avancar_pagina(page, sc) -> bool:
     try:
         await expect(sc.locator("div.indices").first).not_to_have_text(antes, timeout=15000)
     except Exception:
+        logger.warning(f"Página não avançou (contador continuou '{antes}').")
         return False
+    logger.debug(f"página seguinte: '{antes}' → '{await texto_indices(sc)}'")
     try:
         await page.evaluate("window.scrollTo(0, 0)")
     except Exception:
@@ -227,6 +242,7 @@ async def ler_modal(page, row, todos_servicos) -> tuple[str, list[str]]:
     if not await btn.count():
         raise RuntimeError("botão 'Visualizar' não encontrado")
     await btn.scroll_into_view_if_needed()
+    inicio = time.monotonic()
     await btn.click()
     await pausa(1.5)
     popup = page.locator("div.br-modal, .modal-content").filter(has_text="Autorização")
@@ -246,6 +262,8 @@ async def ler_modal(page, row, todos_servicos) -> tuple[str, list[str]]:
         await fechar.click()
     else:
         await page.keyboard.press("Escape")
+    logger.debug(f"modal lido: {len(texto)} caracteres, {len(lista)} serviço(s) na lista "
+                 f"({time.monotonic() - inicio:.1f}s)")
     await pausa(1.0)
     return texto, lista
 
@@ -262,21 +280,22 @@ async def capturar_pdf(context, page, row, timeout_s: int = 30) -> bytes | None:
     achou: asyncio.Future = loop.create_future()
     tarefas = []
 
-    def entregar(dados: bytes | None):
+    def entregar(dados: bytes | None, via: str = "?"):
         if dados and dados[:4] == b"%PDF" and not achou.done():
+            logger.debug(f"PDF capturado via {via}: {len(dados)} bytes ({time.monotonic() - inicio:.1f}s)")
             achou.set_result(dados)
 
     async def de_resposta(resp):
         try:
             tipo = (resp.headers.get("content-type") or "").lower()
             if "pdf" in tipo or "octet-stream" in tipo or resp.url.lower().endswith(".pdf"):
-                entregar(await resp.body())
+                entregar(await resp.body(), f"resposta de rede ({resp.url[:80]})")
         except Exception:
             pass
 
     async def de_download(download):
         try:
-            entregar(Path(await download.path()).read_bytes())
+            entregar(Path(await download.path()).read_bytes(), "download")
         except Exception:
             pass
 
@@ -290,6 +309,7 @@ async def capturar_pdf(context, page, row, timeout_s: int = 30) -> bytes | None:
         nova.on("download", ao_baixar)
 
     antes = set(context.pages)
+    inicio = time.monotonic()
     context.on("response", ao_responder)
     context.on("page", ao_abrir)
     page.on("download", ao_baixar)
@@ -299,16 +319,19 @@ async def capturar_pdf(context, page, row, timeout_s: int = 30) -> bytes | None:
         try:
             return await asyncio.wait_for(asyncio.shield(achou), timeout_s)
         except asyncio.TimeoutError:
-            pass
+            logger.warning(f"PDF não chegou por rede/download em {timeout_s}s — tentando fetch nas abas novas "
+                           f"({len([p for p in context.pages if p not in antes])} aba(s))")
         for nova in [p for p in context.pages if p not in antes]:   # (3) fetch dentro da aba nova
             try:
                 b64 = await nova.evaluate("""async () => {
                     const r = await fetch(window.location.href); const buf = new Uint8Array(await r.arrayBuffer());
                     let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
                     return btoa(s); }""")
-                entregar(base64.b64decode(b64))
+                entregar(base64.b64decode(b64), f"fetch na aba nova ({nova.url[:60]})")
             except Exception:
                 pass
+        if not achou.done():
+            logger.warning("Não foi possível obter os bytes do PDF (nem rede, nem download, nem fetch).")
         return achou.result() if achou.done() else None
     finally:
         context.remove_listener("response", ao_responder)
@@ -332,7 +355,9 @@ async def abrir_validacao(page, row):
     Quem chama decide confirmar (só CNPJ, só depois do registro salvo) ou cancelar."""
     btn = row.locator("button[aria-label='Validar'], button.circle:has(i.fa-check)").first
     if not await btn.count():
+        logger.warning("botão 'Validar' não encontrado na linha")
         return None
+    logger.debug("clicando em Validar")
     await btn.click()
     await pausa(1.5)
     confirmar = page.locator("#botao-confirmar-acao-validar, button:has-text('Confirmar')").first

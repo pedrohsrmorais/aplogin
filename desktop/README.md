@@ -52,8 +52,15 @@ python desktop/receita_app.py
 
 ## Uso
 
-- **Logar** / **Logar inativos**: abre um Chrome limpo na página de autorizações. Faça o login gov.br
-  com o certificado indicado. Quando a página *Minhas Autorizações* abre, o app captura a sessão,
-  confere o CNPJ logado e envia para a API. A API testa a sessão na hora e o app mostra o resultado.
-- **Verificar** / **Verificar todas**: a API abre a página com a sessão e confere se está ativa.
+- **Logar** (ou **Logar inativos**, que faz todos em sequência): abre um Chrome limpo na página de autorizações.
+  1. Faça o login gov.br com o certificado indicado na barra "Login em andamento".
+  2. Com a página *Minhas Autorizações de Acesso* aberta, clique em **Capturar sessão**.
+     Esse botão só fica ativo enquanto há um login em andamento.
+  3. O app confere o CNPJ logado, envia a sessão para a API e a API testa na hora.
+     - **Deu certo:** o Chrome fecha sozinho e, no "Logar inativos", abre o próximo certificado.
+     - **Não deu:** o Chrome continua aberto. Confira a página e clique em **Capturar sessão** de novo,
+       ou em **Cancelar**.
+- **Usar sessão** (só nos certificados ativos): abre um Chrome **já logado** com a sessão salva na API,
+  direto na página de autorizações, para ver os CNPJs na mão. É um Chrome por certificado, separado do Chrome do login.
+- **Verificar** / **Verificar todas**: a API abre a página com a sessão e confere se ela está ativa.
 - **CNPJ → Consultar**: em qual certificado o CNPJ aparece em *Recebidas*, com a empresa, a validade e a situação.

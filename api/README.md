@@ -10,8 +10,8 @@ e o app envia a sessão para a API.
 ## Fluxo
 
 1. **De manhã:** no app, *Logar inativos* abre um Chrome por certificado. O operador
-   faz o login gov.br e, quando a página *Minhas Autorizações* carrega, o app captura
-   cookies, `localStorage`, `sessionStorage` e o user agent e envia tudo para a API.
+   faz o login gov.br e, com a página *Minhas Autorizações* aberta, clica em *Capturar sessão*.
+   O app envia cookies, `localStorage`, `sessionStorage` e o user agent para a API.
    A API confere na hora se consegue usar a sessão.
 2. **Status:** `session_status.py` abre a página num Chromium headless com a sessão,
    clica em *Recebidas* e lê a tabela (todas as páginas). Se tiver algum CNPJ/CPF, a sessão
@@ -36,6 +36,7 @@ O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
 | POST | `/api/sessions/{id}/status` | **session_status**: abre a página e diz se está ativa |
 | POST | `/api/sessions/{id}/cookies` | Recebe o login do app desktop (`cookies`, `origin`, `local_storage`, `session_storage`, `user_agent`, `titular_cnpj`) |
 | GET  | `/api/sessions/{id}/recebidas` | Lista *Recebidas* (`?atualizar=false` = última leitura, sem abrir a página) |
+| GET  | `/api/sessions/{id}/credenciais` | Sessão completa (cookies + storage) para o "Usar sessão" do app. Dá acesso à conta: só com o secret |
 | GET  | `/api/sessions/{id}/html` | HTML da última leitura (para ajustar os seletores) |
 | GET  | `/api/cnpj/{cnpj}` | Em qual certificado o CNPJ/CPF está (`?forcar=true` ignora o cache) |
 
@@ -66,8 +67,15 @@ Edite o `API_SECRET` no `.env`. Depois:
 docker compose up -d --build
 ```
 
-A API sobe em `http://<host>:3068` (porta `API_PORT`). As sessões ficam no volume
-`receita-data`: `/data/sessions/<id>.json` e `/data/html/<id>.html`.
+A API sobe em `http://<host>:3068` (porta `API_PORT`). As sessões ficam no volume Docker
+`aplogin_receita-data` (`/data/sessions/<id>.json` e `/data/html/<id>.html`), fora do git. Elas sobrevivem a
+`docker compose up --build` e a `docker compose down`. **Só `docker compose down -v` apaga as sessões.**
+
+Para fazer uma cópia das sessões (a pasta `sessions_backup/` está no `.gitignore`):
+
+```bash
+docker compose cp receita-api:/data/sessions ./sessions_backup
+```
 
 Variáveis: veja `.env.example` (cache da consulta, keepalive, paralelismo, timeout).
 

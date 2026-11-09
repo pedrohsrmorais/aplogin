@@ -17,3 +17,7 @@ services:
 
 volumes:
   receita-data:
+    # Nome fixo = o mesmo que o compose já criou na pasta "aplogin". As sessões ficam aqui
+    # (fora do git) e sobrevivem a "docker compose up --build" e "down".
+    # Só "docker compose down -v" apaga este volume.
+    name: aplogin_receita-data

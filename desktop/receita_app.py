@@ -6,10 +6,12 @@ App do time para as sessões da Receita Federal (página "Minhas Autorizações 
 O que faz:
   - Mostra os 9 certificados e se a sessão de cada um está ATIVA na API
     (botão "Verificar" pede para a API abrir a página agora e conferir).
-  - LOGAR: abre um Chrome limpo na página de autorizações; você resolve o login gov.br
-    com o certificado. Quando a página "Minhas Autorizações" carrega, o app captura
-    cookies + storage e envia para a API, que já confere se a sessão funciona.
-    "Logar inativos" faz isso em sequência para todos que não estão ativos.
+  - LOGAR: abre um Chrome limpo na página de autorizações; você faz o login gov.br com o
+    certificado e, com a página "Minhas Autorizações" aberta, clica em "Capturar sessão"
+    (só ativo durante um login). O app envia cookies + storage para a API, que testa a
+    sessão. "Logar inativos" faz isso em sequência para todos que não estão ativos.
+  - USAR SESSÃO: abre um Chrome já logado com a sessão salva na API, direto na página de
+    autorizações, para ver os CNPJs na mão (um Chrome por certificado).
   - CONSULTAR CNPJ: pergunta à API em qual certificado o CNPJ aparece em "Recebidas"
     (empresa, validade e situação).
 
@@ -89,9 +91,10 @@ CONFIG = _carregar_config()
 URL_AUTORIZACOES = "https://servicos.receitafederal.gov.br/servico/autorizacoes/minhas-autorizacoes"
 HOST_RECEITA     = "servicos.receitafederal.gov.br"
 DOMINIO_COOKIES  = "gov.br"        # só cookies de *.gov.br vão para a API
-PORTA_CDP        = 9333            # porta própria: não briga com outro Chrome de debug na máquina
+PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga com outro Chrome de debug)
+PORTA_USAR_BASE  = 9340            # Chrome do "Usar sessão": 9340 + id do certificado
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
-ESPERA_LOGIN_S   = 15 * 60         # tempo para o operador concluir o login
+ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
 RE_CNPJ          = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
 
 CHROME_PATHS = [
@@ -108,6 +111,7 @@ COR_ATIVA   = "#2e9e5b"
 COR_INATIVA = "#c0392b"
 COR_NEUTRA  = "gray50"
 COR_LOGAR   = "#1a6aad"
+COR_DESATIVADO = ("gray70", "gray30")
 
 
 def so_digitos(v) -> str:
@@ -153,6 +157,9 @@ class Api:
     def enviar_login(self, session_id: int, dados: dict) -> dict:
         return self._req("POST", f"/sessions/{session_id}/cookies", json=dados, timeout=180)
 
+    def credenciais(self, session_id: int) -> dict:
+        return self._req("GET", f"/sessions/{session_id}/credenciais", timeout=15)
+
     def consultar(self, documento: str) -> dict:
         return self._req("GET", f"/cnpj/{so_digitos(documento)}", timeout=600)
 
@@ -160,7 +167,9 @@ class Api:
 api = Api(CONFIG["api_url"], CONFIG["api_secret"])
 
 
-# ── Chrome local (login do operador) ──────────────────────────────────────────
+# ── Chrome local ──────────────────────────────────────────────────────────────
+#   ChromeLogin   porta 9333          o operador faz o login e clica em "Capturar sessão"
+#   ChromeSessao  porta 9340 + id     "Usar sessão": abre a página já logada com a sessão da API
 
 def encontrar_chrome() -> str:
     for caminho in CHROME_PATHS:
@@ -169,23 +178,45 @@ def encontrar_chrome() -> str:
     raise RuntimeError("Google Chrome não encontrado. Instale o Chrome e tente de novo.")
 
 
-def _cdp_http(caminho: str, timeout: float = 2):
-    return requests.get(f"http://127.0.0.1:{PORTA_CDP}{caminho}", timeout=timeout).json()
+def _cdp_http(porta: int, caminho: str, timeout: float = 2):
+    return requests.get(f"http://127.0.0.1:{porta}{caminho}", timeout=timeout).json()
 
 
-def cdp(ws_url: str, metodo: str, params: dict | None = None, timeout: float = 15) -> dict:
-    """Uma chamada CDP (websocket) numa aba do Chrome."""
-    ws = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True)
-    try:
-        ws.send(json.dumps({"id": 1, "method": metodo, "params": params or {}}))
+class CdpSessao:
+    """Uma conexão CDP (websocket) com uma aba, para várias chamadas seguidas."""
+
+    def __init__(self, ws_url: str, timeout: float = 15):
+        self.ws  = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True)
+        self.seq = 0
+
+    def chamar(self, metodo: str, params: dict | None = None) -> dict:
+        self.seq += 1
+        self.ws.send(json.dumps({"id": self.seq, "method": metodo, "params": params or {}}))
         while True:
-            msg = json.loads(ws.recv())
-            if msg.get("id") == 1:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == self.seq:      # eventos e respostas antigas são ignorados
                 if "error" in msg:
                     raise RuntimeError(f"CDP {metodo}: {msg['error'].get('message')}")
                 return msg.get("result", {})
+
+    def avaliar(self, expressao: str):
+        r = self.chamar("Runtime.evaluate", {"expression": expressao, "returnByValue": True})
+        return r.get("result", {}).get("value")
+
+    def fechar(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+
+
+def cdp(ws_url: str, metodo: str, params: dict | None = None, timeout: float = 15) -> dict:
+    """Uma chamada CDP avulsa numa aba do Chrome."""
+    s = CdpSessao(ws_url, timeout)
+    try:
+        return s.chamar(metodo, params)
     finally:
-        ws.close()
+        s.fechar()
 
 
 def avaliar(ws_url: str, expressao: str):
@@ -193,27 +224,39 @@ def avaliar(ws_url: str, expressao: str):
     return r.get("result", {}).get("value")
 
 
-class ChromeLogin:
-    """Um Chrome com perfil limpo e porta de debug, aberto na página de autorizações."""
+def fechar_chrome_debug(porta: int):
+    """Fecha o Chrome que estiver nesta porta de debug (o aberto antes pelo app)."""
+    try:
+        ws = _cdp_http(porta, "/json/version").get("webSocketDebuggerUrl")
+        if ws:
+            cdp(ws, "Browser.close", timeout=5)
+            time.sleep(1.5)
+    except Exception:
+        pass
 
-    def __init__(self, session_id: int):
-        self.session_id = session_id
-        self.perfil     = PERFIS_DIR / f"session_{session_id}"
+
+class ChromeLocal:
+    """Chrome com perfil limpo e porta de debug própria."""
+
+    def __init__(self, porta: int, perfil: Path, url_inicial: str, user_agent: str | None = None):
+        self.porta, self.perfil, self.url_inicial = porta, perfil, url_inicial
+        self.user_agent = user_agent
         self.processo   = None
 
     def abrir(self):
-        fechar_chrome_debug()
+        fechar_chrome_debug(self.porta)
         if self.perfil.exists():
             shutil.rmtree(self.perfil, ignore_errors=True)
+        extras = [f"--user-agent={self.user_agent}"] if self.user_agent else []
         self.processo = subprocess.Popen(
-            [encontrar_chrome(), URL_AUTORIZACOES,
-             f"--remote-debugging-port={PORTA_CDP}", f"--user-data-dir={self.perfil}",
+            [encontrar_chrome(), self.url_inicial,
+             f"--remote-debugging-port={self.porta}", f"--user-data-dir={self.perfil}",
              "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-             "--start-maximized", "--remote-allow-origins=*"],
+             "--start-maximized", "--remote-allow-origins=*", *extras],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         for _ in range(40):
-            if self.abas() is not None:
+            if self.abas():
                 return
             time.sleep(0.5)
         raise RuntimeError("O Chrome não respondeu na porta de debug.")
@@ -221,7 +264,7 @@ class ChromeLogin:
     def abas(self) -> list[dict] | None:
         """Abas abertas; None = Chrome fechado."""
         try:
-            return [a for a in _cdp_http("/json") if a.get("type") == "page"]
+            return [a for a in _cdp_http(self.porta, "/json") if a.get("type") == "page"]
         except Exception:
             return None
 
@@ -231,31 +274,46 @@ class ChromeLogin:
                 return aba
         return None
 
-    def pagina_logada(self) -> dict | None:
-        """Aba na página de autorizações já montada (login concluído), ou None."""
+    def fechar(self):
+        fechar_chrome_debug(self.porta)
+        if self.processo and self.processo.poll() is None:
+            self.processo.terminate()
+
+
+class ChromeLogin(ChromeLocal):
+    """Chrome do login: o operador loga e clica em "Capturar sessão"."""
+
+    def __init__(self, session_id: int):
+        super().__init__(PORTA_CDP, PERFIS_DIR / f"session_{session_id}", URL_AUTORIZACOES)
+        self.session_id = session_id
+
+    def na_pagina_autorizacoes(self) -> bool:
         aba = self.aba_receita()
         if not aba or "/servico/autorizacoes" not in aba.get("url", ""):
-            return None
+            return False
         try:
             texto = avaliar(aba["webSocketDebuggerUrl"], "document.body ? document.body.innerText : ''") or ""
         except Exception:
-            return None
-        return aba if "Recebidas" in texto and "Minhas Autoriza" in texto else None
+            return False
+        return "Minhas Autoriza" in texto
 
-    def capturar(self, aba: dict) -> dict:
+    def capturar(self) -> dict:
         """Cookies do navegador + storage da página + user agent + CNPJ logado."""
+        aba = self.aba_receita()
+        if not aba:
+            raise RuntimeError(f"nenhuma aba do {HOST_RECEITA} aberta. Termine o login e abra a página "
+                               f"'Minhas Autorizações de Acesso' antes de capturar.")
         ws = aba["webSocketDebuggerUrl"]
         cookies = cdp(ws, "Network.getAllCookies").get("cookies", [])
         cookies = [c for c in cookies if str(c.get("domain", "")).lstrip(".").endswith(DOMINIO_COOKIES)]
         if not cookies:
             raise RuntimeError("nenhum cookie do gov.br no navegador — o login foi concluído?")
-        pagina = avaliar(ws, """JSON.stringify({
+        pagina = json.loads(avaliar(ws, """JSON.stringify({
             origin: location.origin, url: location.href, ua: navigator.userAgent,
             local: Object.assign({}, localStorage), sessao: Object.assign({}, sessionStorage),
-            texto: document.body ? document.body.innerText : ''})""")
-        pagina = json.loads(pagina)
-        corte  = pagina["texto"].find("Minhas Autoriza")
-        cnpjs  = RE_CNPJ.findall(pagina["texto"][:corte] if corte > 0 else "")
+            texto: document.body ? document.body.innerText : ''})"""))
+        corte = pagina["texto"].find("Minhas Autoriza")
+        cnpjs = RE_CNPJ.findall(pagina["texto"][:corte] if corte > 0 else "")
         return {
             "cookies":         [{k: c.get(k) for k in ("name", "value", "domain", "path", "expires",
                                                        "httpOnly", "secure", "sameSite")} for c in cookies],
@@ -268,21 +326,68 @@ class ChromeLogin:
             "verificar":       True,
         }
 
-    def fechar(self):
-        fechar_chrome_debug()
-        if self.processo and self.processo.poll() is None:
-            self.processo.terminate()
+
+def _script_storage(origin: str, local: dict, sessao: dict) -> str:
+    """Roda antes do JS da página: devolve o localStorage/sessionStorage do login."""
+    return (
+        "(() => { const origem = %s, local = %s, sessao = %s;"
+        " if (location.origin !== origem) return;"
+        " for (const [k, v] of Object.entries(local)) localStorage.setItem(k, v);"
+        " for (const [k, v] of Object.entries(sessao))"
+        "   if (sessionStorage.getItem(k) === null) sessionStorage.setItem(k, v); })();"
+        % (json.dumps(origin), json.dumps(local), json.dumps(sessao))
+    )
 
 
-def fechar_chrome_debug():
-    """Fecha o Chrome que estiver na porta de debug do app (o do login anterior)."""
-    try:
-        ws = _cdp_http("/json/version").get("webSocketDebuggerUrl")
-        if ws:
-            cdp(ws, "Browser.close", timeout=5)
-            time.sleep(1.5)
-    except Exception:
-        pass
+class ChromeSessao(ChromeLocal):
+    """ "Usar sessão": Chrome separado (um por certificado) já logado com a sessão salva na API."""
+
+    def __init__(self, session_id: int, user_agent: str | None):
+        super().__init__(PORTA_USAR_BASE + session_id, PERFIS_DIR / f"usar_{session_id}", "about:blank",
+                         user_agent=user_agent)
+        self.aviso = None
+
+    def abrir_com(self, cred: dict) -> str:
+        """Coloca cookies e storage no Chrome e abre a página de autorizações. Retorna a URL final."""
+        self.abrir()
+        aba = (self.abas() or [None])[0]
+        if not aba:
+            raise RuntimeError("o Chrome abriu sem nenhuma aba")
+        s = CdpSessao(aba["webSocketDebuggerUrl"], timeout=30)
+        try:
+            recusados = 0
+            for c in cred.get("cookies") or []:
+                param = {k: c[k] for k in ("name", "value", "domain", "path", "secure", "httpOnly") if k in c}
+                if c.get("sameSite") in ("Strict", "Lax", "None"):
+                    param["sameSite"] = c["sameSite"]
+                if isinstance(c.get("expires"), (int, float)) and c["expires"] > 0:
+                    param["expires"] = c["expires"]
+                try:
+                    if not s.chamar("Network.setCookie", param).get("success", True):
+                        recusados += 1
+                except RuntimeError:
+                    recusados += 1
+            if cred.get("origin") and (cred.get("local_storage") or cred.get("session_storage")):
+                s.chamar("Page.enable")   # sem isto o Chrome aceita o script mas não o executa
+                s.chamar("Page.addScriptToEvaluateOnNewDocument", {"source": _script_storage(
+                    cred["origin"], cred.get("local_storage") or {}, cred.get("session_storage") or {})})
+            s.chamar("Page.navigate", {"url": cred.get("url") or URL_AUTORIZACOES})
+            # Mantém a conexão até a página montar (o script de storage vale enquanto ela existir)
+            url = ""
+            for _ in range(30):
+                time.sleep(1)
+                estado = s.avaliar("JSON.stringify({u: location.href, t: document.body ? document.body.innerText : ''})")
+                if not estado:
+                    continue
+                estado = json.loads(estado)
+                url = estado["u"]
+                if "Minhas Autoriza" in estado["t"] or "acesso.gov.br" in url or "login" in url.lower():
+                    break
+            if recusados:
+                self.aviso = f"{recusados} cookie(s) recusado(s) pelo Chrome"
+            return url
+        finally:
+            s.fechar()
 
 
 # ── Formatação ────────────────────────────────────────────────────────────────
@@ -309,10 +414,12 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"Receita — Sessões dos certificados  ·  API {CONFIG['api_url']}")
-        self.geometry("1050x680")
+        self.geometry("1140x720")
         self.minsize(860, 520)
         self._ocupado   = False
         self._login     = None          # ChromeLogin em andamento
+        self._login_cert = None
+        self._capturando = False
         self._fila      = []            # certificados esperando login ("Logar inativos")
         self._sessions  = []
 
@@ -326,6 +433,17 @@ class App(ctk.CTk):
         ctk.CTkButton(topo, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="right", padx=6)
         ctk.CTkButton(topo, text="Logar inativos", width=120, fg_color=COR_LOGAR,
                       command=self.logar_inativos).pack(side="right")
+
+        barra = ctk.CTkFrame(self)
+        barra.pack(fill="x", padx=16, pady=(6, 0))
+        self._login_info = ctk.CTkLabel(barra, text="Nenhum login em andamento.", anchor="w", text_color="gray55")
+        self._login_info.pack(side="left", fill="x", expand=True, padx=12, pady=10)
+        self._btn_cancelar = ctk.CTkButton(barra, text="Cancelar", width=90, fg_color="gray40",
+                                           hover_color="gray30", state="disabled", command=self.cancelar_login)
+        self._btn_cancelar.pack(side="right", padx=(6, 12))
+        self._btn_capturar = ctk.CTkButton(barra, text="Capturar sessão", width=150, fg_color=COR_DESATIVADO,
+                                           hover_color="#24804a", state="disabled", command=self.capturar_sessao)
+        self._btn_capturar.pack(side="right")
 
         busca = ctk.CTkFrame(self)
         busca.pack(fill="x", padx=16, pady=6)
@@ -435,7 +553,11 @@ class App(ctk.CTk):
         ctk.CTkButton(botoes, text="Logar", width=90, fg_color=COR_LOGAR,
                       command=lambda c=cert: self.logar(c)).pack(side="left", padx=(0, 6))
         ctk.CTkButton(botoes, text="Verificar", width=90, state="normal" if s["status"] != "sem_login" else "disabled",
-                      command=lambda c=cert: self.verificar(c)).pack(side="left")
+                      command=lambda c=cert: self.verificar(c)).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(botoes, text="Usar sessão", width=100, hover_color="#24804a",
+                      fg_color=COR_ATIVA if s["ativa"] else COR_DESATIVADO,
+                      state="normal" if s["ativa"] else "disabled",
+                      command=lambda c=cert: self.usar_sessao(c)).pack(side="left")
 
         detalhe = s.get("motivo") if not s["ativa"] else None
         if detalhe:
@@ -495,6 +617,15 @@ class App(ctk.CTk):
         self.em_thread(lambda: api.consultar(doc), fim)
 
     # ── Login ─────────────────────────────────────────────────────────────────
+    #   Logar → abre o Chrome → operador faz o login gov.br → clica em "Capturar sessão"
+    #   → app captura e envia → API testa. Deu certo: fecha o Chrome (e segue a fila).
+    #   Não deu: o Chrome fica aberto para tentar capturar de novo ou cancelar.
+
+    def _barra_login(self, texto: str, ativo: bool):
+        self._login_info.configure(text=texto, text_color=("gray10", "gray90") if ativo else "gray55")
+        self._btn_capturar.configure(state="normal" if ativo else "disabled",
+                                     fg_color=COR_ATIVA if ativo else COR_DESATIVADO)
+        self._btn_cancelar.configure(state="normal" if ativo else "disabled")
 
     def logar_inativos(self):
         pendentes = [s["certificado"] for s in self._sessions if not s["ativa"]]
@@ -510,38 +641,54 @@ class App(ctk.CTk):
     def logar(self, cert: dict):
         if not self._ocupar():
             return
-        self._login = ChromeLogin(cert["id"])
+        login = self._login = ChromeLogin(cert["id"])
+        self._login_cert = cert
         self.status(f"Abrindo o Chrome para '{cert['nome']}'...")
 
         def aberto(_res, erro):
             if erro:
                 return self._fim_login(f"Erro ao abrir o Chrome: {erro}")
+            self._barra_login(f"Login em andamento: {cert['id']}. {cert['nome']} ({cert['cnpj']})", True)
             self.status(f"Faça o login gov.br com o certificado {cert['razao_social']} ({cert['cnpj']}). "
-                        f"O app captura sozinho quando a página 'Minhas Autorizações' abrir.")
-            threading.Thread(target=self._vigiar, args=(cert, self._login), daemon=True).start()
-        self.em_thread(self._login.abrir, aberto)
+                        f"Quando a página 'Minhas Autorizações de Acesso' abrir, clique em 'Capturar sessão'.")
+            threading.Thread(target=self._vigiar, args=(login,), daemon=True).start()
+        self.em_thread(login.abrir, aberto)
 
-    def _vigiar(self, cert: dict, login: ChromeLogin):
-        """Espera o Chrome chegar logado na página de autorizações."""
-        fim, sem_chrome = time.time() + ESPERA_LOGIN_S, 0
+    def _vigiar(self, login: ChromeLogin):
+        """Acompanha o Chrome do login: avisa quando a página abriu, cancela se ele for fechado."""
+        fim, sem_chrome, avisou = time.time() + ESPERA_LOGIN_S, 0, False
         while time.time() < fim and self._login is login:
             time.sleep(2)
+            if self._capturando:
+                continue
             if login.abas() is None:
                 sem_chrome += 1
-                if sem_chrome >= 3:
-                    return self.after(0, lambda: self._fim_login("Chrome fechado antes de concluir o login."))
+                if sem_chrome >= 3 and self._login is login:
+                    return self.after(0, lambda: self._fim_login("Chrome fechado — login cancelado."))
                 continue
             sem_chrome = 0
-            aba = login.pagina_logada()
-            if aba:
-                time.sleep(3)   # deixa a página terminar de gravar cookies/storage
-                try:
-                    dados = login.capturar(login.aba_receita() or aba)
-                except Exception as e:
-                    return self.after(0, lambda e=e: self._fim_login(f"Falha ao capturar a sessão: {e}"))
-                return self.after(0, lambda: self._conferir_e_enviar(cert, dados))
+            if not avisou and login.na_pagina_autorizacoes():
+                avisou = True
+                self.after(0, lambda: self.status(
+                    "Página 'Minhas Autorizações de Acesso' aberta — clique em 'Capturar sessão'."))
         if self._login is login:
-            self.after(0, lambda: self._fim_login("Tempo esgotado esperando o login."))
+            self.after(0, lambda: self._fim_login(f"Login cancelado: {ESPERA_LOGIN_S // 60} min sem captura."))
+
+    def capturar_sessao(self):
+        login, cert = self._login, self._login_cert
+        if not login or self._capturando:
+            return
+        self._capturando = True
+        self._btn_capturar.configure(state="disabled")
+        self.status(f"Capturando a sessão de '{cert['nome']}'...")
+
+        def fim(dados, erro):
+            if self._login is not login:
+                return
+            if erro:
+                return self._falha_captura(f"Não deu para capturar: {erro}")
+            self._conferir_e_enviar(cert, dados)
+        self.em_thread(login.capturar, fim)
 
     def _conferir_e_enviar(self, cert: dict, dados: dict):
         destino = cert
@@ -550,43 +697,83 @@ class App(ctk.CTk):
             dono = next((s["certificado"] for s in self._sessions
                          if so_digitos(s["certificado"]["cnpj"]) == titular), None)
             if not dono:
-                return self._fim_login(f"O login entrou com o CNPJ {titular}, que não é de nenhum certificado "
-                                       f"cadastrado. Nada foi enviado.")
+                return self._falha_captura(f"O login entrou com o CNPJ {titular}, que não é de nenhum "
+                                           f"certificado cadastrado. Nada foi enviado.")
             if not messagebox.askyesno(
                     "Certificado diferente",
                     f"Você logou com {dono['nome']} ({dono['cnpj']}), não com {cert['nome']}.\n\n"
                     f"Salvar este login na sessão de {dono['nome']}?"):
-                return self._fim_login("Login descartado (certificado diferente do pedido).")
+                return self._falha_captura("Nada foi enviado (certificado diferente do pedido).")
             destino = dono
         elif not titular:
             self.status("Aviso: não consegui ler o CNPJ logado no cabeçalho da página — enviando mesmo assim.")
 
-        self.status(f"Enviando a sessão de '{destino['nome']}' para a API ({len(dados['cookies'])} cookies)...")
+        self.status(f"Enviando a sessão de '{destino['nome']}' para a API ({len(dados['cookies'])} cookies) "
+                    f"— a API está testando...")
 
         def fim(res, erro):
             if erro:
-                return self._fim_login(f"A API recusou o login de '{destino['nome']}': {erro}")
+                return self._falha_captura(f"A API recusou o login de '{destino['nome']}': {erro}")
             if res["ativa"]:
-                self._fim_login(f"✓ '{destino['nome']}' ativa na API — {res['total_recebidas']} CNPJs em Recebidas.",
-                                sucesso=True)
-            else:
-                self._fim_login(f"A API recebeu o login de '{destino['nome']}', mas não conseguiu usar a sessão: "
-                                f"{res.get('motivo')}")
+                return self._fim_login(f"✓ '{destino['nome']}' ativa na API — {res['total_recebidas']} CNPJs "
+                                       f"em Recebidas.", sucesso=True)
+            self._falha_captura(f"A API recebeu o login de '{destino['nome']}', mas não conseguiu usar a "
+                                f"sessão: {res.get('motivo')}")
         self.em_thread(lambda: api.enviar_login(destino["id"], dados), fim)
 
-    def _fim_login(self, mensagem: str, sucesso: bool = False):
+    def _falha_captura(self, mensagem: str):
+        """Captura não serviu: o Chrome continua aberto para tentar de novo ou cancelar."""
+        self._capturando = False
+        if self._login:
+            self._btn_capturar.configure(state="normal")
+        mensagem += "\n\nO Chrome continua aberto: confira a página e clique em 'Capturar sessão' de novo, ou em 'Cancelar'."
+        self.status(mensagem.replace("\n\n", " "))
+        messagebox.showwarning("Capturar sessão", mensagem)
+
+    def cancelar_login(self):
+        if self._login and messagebox.askyesno("Cancelar login", "Fechar o Chrome e cancelar este login?"):
+            self._fim_login("Login cancelado.", avisar=False)
+
+    def _fim_login(self, mensagem: str, sucesso: bool = False, avisar: bool = True):
         login, self._login = self._login, None
+        self._login_cert, self._capturando = None, False
         if login:
             threading.Thread(target=login.fechar, daemon=True).start()
         self._ocupado = False
+        self._barra_login("Nenhum login em andamento.", False)
         self.status(mensagem)
         if not sucesso:
-            messagebox.showwarning("Login", mensagem)
+            if avisar:
+                messagebox.showwarning("Login", mensagem)
             self._fila = []
         self.carregar()
         if sucesso and self._fila:
             proximo = self._fila.pop(0)
             self.after(2500, lambda: self.logar(proximo))
+
+    # ── Usar sessão ───────────────────────────────────────────────────────────
+
+    def usar_sessao(self, cert: dict):
+        """Abre um Chrome (separado do login) já logado com a sessão salva na API."""
+        self.status(f"Abrindo o Chrome com a sessão de '{cert['nome']}'...")
+
+        def trabalho():
+            cred   = api.credenciais(cert["id"])
+            chrome = ChromeSessao(cert["id"], cred.get("user_agent"))
+            return chrome.abrir_com(cred), chrome.aviso
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro ao usar a sessão de '{cert['nome']}': {erro}")
+                return messagebox.showerror("Usar sessão", str(erro))
+            url, aviso = res
+            if "acesso.gov.br" in url or "login" in url.lower():
+                msg = (f"A sessão de '{cert['nome']}' não abriu: a página foi para o login ({url}). "
+                       f"Ela pode ter expirado — use 'Verificar' ou faça o login de novo.")
+                self.status(msg)
+                return messagebox.showwarning("Usar sessão", msg)
+            self.status(f"✓ Chrome aberto com a sessão de '{cert['nome']}'." + (f" ({aviso})" if aviso else ""))
+        self.em_thread(trabalho, fim)
 
 
 if __name__ == "__main__":

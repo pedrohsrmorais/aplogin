@@ -47,7 +47,12 @@ coverage/
 .cache/
 
 # Aiaiai Uiuiui (coisas sensiveis)
-# fds vou commitar as sessions sim. vai acelerar os testes
+# Sessões = cookies de login dos certificados: nunca vão para o git
+sessions/
+sessions_operations/
+sessions_quarentena/
+sessions_backup/
+data/
 python/logs/
 node_modules/
 .env

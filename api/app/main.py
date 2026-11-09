@@ -202,6 +202,26 @@ async def recebidas(chave: str, atualizar: bool = True):
     }
 
 
+@app.get("/api/sessions/{chave}/credenciais", dependencies=[Depends(autenticar)])
+async def credenciais(chave: str):
+    """Sessão completa (cookies + storage + user agent) para o app abrir um Chrome já logado
+    ("Usar sessão"). Dá acesso à conta do certificado: só com o x-api-secret."""
+    cert = _certificado(chave)
+    sessao = store.ler(cert["id"])
+    if not session_status.tem_login(sessao):
+        raise HTTPException(409, f"O certificado {cert['nome']} ainda não tem login salvo")
+    return {
+        "ok":              True,
+        **_resumo(cert, sessao),
+        "url":             config.URL_AUTORIZACOES,
+        "cookies":         sessao.get("cookies") or [],
+        "origin":          sessao.get("origin"),
+        "local_storage":   sessao.get("local_storage") or {},
+        "session_storage": sessao.get("session_storage") or {},
+        "user_agent":      sessao.get("user_agent"),
+    }
+
+
 @app.get("/api/sessions/{chave}/html", dependencies=[Depends(autenticar)], response_class=HTMLResponse)
 async def html(chave: str):
     """HTML da última leitura da página (para depurar os seletores)."""

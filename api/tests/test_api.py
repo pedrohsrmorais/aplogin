@@ -127,6 +127,16 @@ def test_consulta_nao_encontrado(client):
     assert client.get("/api/cnpj/123", headers=H).status_code == 400
 
 
+def test_credenciais_para_usar_sessao(client):
+    r = client.get("/api/sessions/8/credenciais", headers=H).json()
+    assert r["ativa"] is True and r["origin"] == BASE
+    assert r["local_storage"] == {"auth": "token-123"}
+    assert any(c["name"] == "sessao" for c in r["cookies"])
+    assert r["url"].endswith("/servico/autorizacoes/minhas-autorizacoes")
+    assert client.get("/api/sessions/9/credenciais", headers=H).status_code == 409   # sem login
+    assert client.get("/api/sessions/8/credenciais").status_code == 401
+
+
 def test_html_da_leitura(client):
     r = client.get("/api/sessions/8/html", headers=H)
     assert r.status_code == 200 and "Recebidas" in r.text

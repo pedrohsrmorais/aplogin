@@ -26,6 +26,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import certificados, config, consulta, cookies, espelho, jobs, navegador, session_status, store
+from .rpa_proc import agendador as rpa_agendador
+from .rpa_proc import rotas as rpa_rotas
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger("api")
@@ -53,6 +55,7 @@ async def lifespan(_app: FastAPI):
     store.preparar_diretorios()
     await navegador.iniciar()
     jobs.iniciar()
+    rpa_agendador.iniciar()        # RPA Proc: fluxo à parte (navegador e dados próprios)
     logger.info(f"Navegador pronto | {len(certificados.listar())} certificados | página: {config.URL_AUTORIZACOES}")
     tarefa = asyncio.create_task(_keepalive()) if config.KEEPALIVE_INTERVALO_S > 0 else None
     try:
@@ -61,12 +64,13 @@ async def lifespan(_app: FastAPI):
         if tarefa:
             tarefa.cancel()
         jobs.encerrar()
+        await rpa_agendador.encerrar()
         await navegador.encerrar()
 
 
-VERSAO   = "2.2.0"
+VERSAO   = "2.3.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras"]
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
@@ -81,6 +85,9 @@ def autenticar(x_api_secret: str | None = Header(default=None)):
         raise HTTPException(401, "Header 'x-api-secret' ausente")
     if x_api_secret != config.API_SECRET:
         raise HTTPException(401, "Secret inválido")
+
+
+app.include_router(rpa_rotas.router, dependencies=[Depends(autenticar)])
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

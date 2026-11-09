@@ -1,0 +1,199 @@
+"""
+agendador.py
+============
+Liga/desliga, configuração e agenda do RPA Proc (DATA_DIR/rpa_proc/config.json).
+
+Com o RPA ligado, dentro da janela de horário (padrão 00:00–08:00, como o RPA antigo),
+uma execução começa sempre que a anterior terminou há pelo menos `intervalo_min` minutos.
+Fora da janela, uma execução agendada para entre um certificado e outro.
+"Executar agora" roda uma vez, na hora, ignorando a janela e o liga/desliga.
+Só UMA execução por vez.
+"""
+
+import asyncio
+import json
+import logging
+import os
+from datetime import datetime, timedelta
+
+from .. import certificados
+from . import banco as banco_mod
+from . import pdf, registro
+from .executor import FASES, Execucao
+
+logger = logging.getLogger("rpa_proc")
+
+PADRAO = {
+    "ligado":             False,
+    "modo":               "simulacao",       # simulacao | producao
+    "validar_em_analise": False,             # só vale em produção
+    "janela_inicio":      "00:00",
+    "janela_fim":         "08:00",
+    "intervalo_min":      60,
+    "certificados":       [],                # vazio = todos
+    "fases":              FASES,
+    "proteger_servicos":  True,              # extração incompleta não apaga serviços já gravados
+    "origem":             os.getenv("RPA_PROC_ORIGEM", "APLOGIN"),   # coluna origem do banco
+}
+
+_cfg: dict | None = None
+_atual: Execucao | None = None
+_tarefa_loop: asyncio.Task | None = None
+_tarefa_exec: asyncio.Task | None = None
+
+
+def _arquivo():
+    return registro.pasta() / "config.json"
+
+
+def config() -> dict:
+    global _cfg
+    if _cfg is None:
+        try:
+            _cfg = {**PADRAO, **json.loads(_arquivo().read_text(encoding="utf-8"))}
+        except (FileNotFoundError, ValueError):
+            _cfg = dict(PADRAO)
+    return _cfg
+
+
+def _hhmm(v: str) -> tuple[int, int]:
+    h, m = str(v).split(":")
+    h, m = int(h), int(m)
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(v)
+    return h, m
+
+
+def atualizar_config(novos: dict) -> dict:
+    cfg = {**config()}
+    for k, v in novos.items():
+        if k not in PADRAO or v is None:
+            continue
+        cfg[k] = v
+    if cfg["modo"] not in ("simulacao", "producao"):
+        raise ValueError("modo deve ser 'simulacao' ou 'producao'")
+    _hhmm(cfg["janela_inicio"]), _hhmm(cfg["janela_fim"])
+    cfg["intervalo_min"] = max(1, int(cfg["intervalo_min"]))
+    cfg["fases"] = [f for f in FASES if f in cfg["fases"]] or FASES
+    validos = {c["id"] for c in certificados.listar()}
+    cfg["certificados"] = [int(c) for c in cfg["certificados"] if int(c) in validos]
+    if cfg["modo"] == "producao" and banco_mod.conectar() is None:
+        raise ValueError("produção exige o banco configurado no .env (DB_* ou NEXT_PUBLIC_SUPABASE_URL + "
+                         "SUPABASE_SERVICE_ROLE_KEY)")
+    mudou = {k: [config().get(k), cfg[k]] for k in cfg if config().get(k) != cfg[k]}
+    global _cfg
+    _cfg = cfg
+    tmp = _arquivo().with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, _arquivo())
+    if mudou:
+        registro.evento("Configuração alterada: " + "; ".join(f"{k}: {a} → {b}" for k, (a, b) in mudou.items()),
+                        tipo="config", nivel="aviso" if "modo" in mudou or "validar_em_analise" in mudou else "info")
+    return cfg
+
+
+def janela_aberta(agora: datetime | None = None) -> bool:
+    agora = agora or datetime.now()
+    cfg = config()
+    ini, fim = _hhmm(cfg["janela_inicio"]), _hhmm(cfg["janela_fim"])
+    t = (agora.hour, agora.minute)
+    if ini == fim:
+        return True                       # 24h
+    return ini <= t < fim if ini < fim else (t >= ini or t < fim)
+
+
+def _ultimo_fim() -> datetime | None:
+    for e in registro.execucoes(50):
+        if e.get("origem") == "agendada" and e.get("fim"):
+            return datetime.fromisoformat(e["fim"]).astimezone().replace(tzinfo=None)
+    return None
+
+
+def proxima_execucao(agora: datetime | None = None) -> str | None:
+    """Estimativa da próxima execução agendada (None = desligado)."""
+    cfg = config()
+    if not cfg["ligado"]:
+        return None
+    agora = agora or datetime.now()
+    candidato = agora
+    fim = _ultimo_fim()
+    if fim:
+        candidato = max(candidato, fim + timedelta(minutes=cfg["intervalo_min"]))
+    for _ in range(24 * 60):
+        if janela_aberta(candidato):
+            return candidato.replace(second=0, microsecond=0).isoformat()
+        candidato += timedelta(minutes=1)
+    return None
+
+
+def rodando() -> Execucao | None:
+    return _atual if _atual and _atual.info["status"] == "rodando" else None
+
+
+def iniciar_execucao(origem: str, certificados_ids=None, fases=None, reprocessar=False) -> dict:
+    global _atual, _tarefa_exec
+    if rodando():
+        raise RuntimeError(f"já há uma execução rodando ({_atual.id})")
+    _atual = Execucao(config(), origem, certificados_ids, fases, reprocessar,
+                      janela_aberta if origem == "agendada" else None)
+    _tarefa_exec = asyncio.create_task(_atual.rodar())
+    return _atual.info
+
+
+def parar() -> bool:
+    ex = rodando()
+    if not ex:
+        return False
+    ex.parar_pedido.set()
+    registro.evento(f"Parada pedida para a execução {ex.id} (para no próximo item).", nivel="aviso",
+                    tipo="execucao", execucao=ex.id)
+    return True
+
+
+async def _loop():
+    while True:
+        try:
+            cfg = config()
+            if cfg["ligado"] and not rodando() and janela_aberta():
+                fim = _ultimo_fim()
+                if not fim or datetime.now() - fim >= timedelta(minutes=cfg["intervalo_min"]):
+                    iniciar_execucao("agendada")
+        except Exception:
+            logger.exception("[rpa_proc] falha no agendador")
+        await asyncio.sleep(20)
+
+
+def iniciar():
+    global _tarefa_loop
+    registro.carregar()
+    config()
+    _tarefa_loop = asyncio.create_task(_loop())
+    logger.info(f"[rpa_proc] agendador pronto | ligado={config()['ligado']} | modo={config()['modo']}")
+
+
+async def encerrar():
+    if _tarefa_loop:
+        _tarefa_loop.cancel()
+    if rodando():
+        _atual.parar_pedido.set()
+        try:
+            await asyncio.wait_for(asyncio.shield(_tarefa_exec), 20)
+        except Exception:
+            pass
+
+
+def status() -> dict:
+    ex = rodando()
+    b = banco_mod.conectar()
+    return {
+        "config":           config(),
+        "rodando":          ex.info if ex else None,
+        "janela_aberta":    janela_aberta(),
+        "proxima_execucao": proxima_execucao(),
+        "ultima_execucao":  next(iter(registro.execucoes(1)), None),
+        "banco":            b.tipo if b else None,
+        "ocr":              pdf.ocr_disponivel(),
+        "fases":            FASES,
+        "certificados":     [{"id": c["id"], "nome": c["nome"]} for c in certificados.listar()],
+        "ultimo_evento":    registro.ultimo_seq(),
+    }

@@ -1,0 +1,112 @@
+"""
+rotas.py
+========
+Rotas do RPA Proc (/api/rpa-proc/...). Todas exigem o x-api-secret.
+
+  GET    /api/rpa-proc/status                    liga/desliga, config, execução atual, próxima, banco, OCR
+  PUT    /api/rpa-proc/config                    altera a configuração (ligado, modo, janela, ...)
+  POST   /api/rpa-proc/executar                  executa agora (certificados/fases/reprocessar opcionais)
+  POST   /api/rpa-proc/parar                     para a execução atual no próximo item
+  GET    /api/rpa-proc/execucoes                 histórico de execuções
+  GET    /api/rpa-proc/execucoes/{id}            uma execução
+  GET    /api/rpa-proc/execucoes/{id}/resultados cada procuração processada (dados + ação no banco)
+  GET    /api/rpa-proc/eventos?desde=&execucao=&nivel=   linha do tempo (para acompanhar ao vivo)
+  DELETE /api/rpa-proc/cache?modo=simulacao      esquece o que já foi processado (re-processa tudo)
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from . import agendador, registro
+
+router = APIRouter(prefix="/api/rpa-proc", tags=["rpa_proc"])
+
+
+class Config(BaseModel):
+    ligado: bool | None = None
+    modo: str | None = None
+    validar_em_analise: bool | None = None
+    janela_inicio: str | None = None
+    janela_fim: str | None = None
+    intervalo_min: int | None = None
+    certificados: list[int] | None = None
+    fases: list[str] | None = None
+    proteger_servicos: bool | None = None
+    origem: str | None = None
+    usuario: str | None = None      # quem mudou (aparece nos eventos)
+
+
+class PedidoExecucao(BaseModel):
+    certificados: list[int] | None = None
+    fases: list[str] | None = None
+    reprocessar: bool = False
+    usuario: str | None = None
+
+
+@router.get("/status")
+async def status():
+    return {"ok": True, **agendador.status()}
+
+
+@router.put("/config")
+async def configurar(cfg: Config):
+    dados: dict[str, Any] = cfg.model_dump(exclude_none=True)
+    usuario = dados.pop("usuario", None)
+    try:
+        novo = agendador.atualizar_config(dados)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if usuario:
+        registro.evento(f"Configuração salva por {usuario}.", tipo="config")
+    return {"ok": True, "config": novo}
+
+
+@router.post("/executar", status_code=202)
+async def executar(p: PedidoExecucao):
+    try:
+        info = agendador.iniciar_execucao("manual" + (f" ({p.usuario})" if p.usuario else ""),
+                                          p.certificados, p.fases, p.reprocessar)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True, "execucao": info}
+
+
+@router.post("/parar")
+async def parar():
+    return {"ok": True, "parando": agendador.parar()}
+
+
+@router.get("/execucoes")
+async def execucoes(limite: int = 100):
+    return {"ok": True, "execucoes": registro.execucoes(limite)}
+
+
+@router.get("/execucoes/{exec_id}")
+async def execucao(exec_id: str):
+    e = registro.execucao(exec_id)
+    if not e:
+        raise HTTPException(404, "execução não encontrada")
+    return {"ok": True, "execucao": e}
+
+
+@router.get("/execucoes/{exec_id}/resultados")
+async def resultados(exec_id: str):
+    return {"ok": True, "resultados": registro.resultados(exec_id)}
+
+
+@router.get("/eventos")
+async def eventos(desde: int = 0, execucao: str | None = None, nivel: str | None = None, limite: int = 500):
+    return {"ok": True, "ultimo": registro.ultimo_seq(),
+            "eventos": registro.eventos(desde, execucao, nivel, min(limite, 5000))}
+
+
+@router.delete("/cache")
+async def limpar_cache(modo: str = "simulacao"):
+    if modo not in ("simulacao", "producao"):
+        raise HTTPException(400, "modo deve ser 'simulacao' ou 'producao'")
+    n = registro.limpar_cache(modo)
+    registro.evento(f"Cache de itens processados ({modo}) limpo: {n} item(ns) serão processados de novo.",
+                    nivel="aviso", tipo="config")
+    return {"ok": True, "removidos": n}

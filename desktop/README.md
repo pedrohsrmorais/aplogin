@@ -100,3 +100,27 @@ procurados e não encontrados.
 - Mostra a fila da API em tempo real (de todos os usuários): na fila (com posição), rodando (com progresso),
   concluídos e erros.
 - **Limpar concluídos** tira da lista os jobs que já terminaram.
+
+### Página RPA Proc
+É a etapa final do robô `rpa_proc_eletronica` (procurações *Recebidas*), feita pela API com as sessões do aplogin.
+- **Painel**
+  - **RPA ligado/desligado.**
+  - **Modo:**
+    - **Simulação:** não grava nem valida; compara cada procuração com o banco.
+    - **Produção:** grava em `cnpj_certificados`.
+  - **Validar 'Em Análise':** só CNPJ e só em Produção.
+  - **Janela de horário** e **intervalo** entre execuções.
+  - **Fases, certificados, proteção de serviços** e valor da coluna `origem`.
+  - **Estado atual:** certificado, fase e item em andamento, contadores, próxima execução, banco e OCR.
+  - **Executar agora** (opção "reprocessar tudo") e **Parar**.
+- **Execuções:** histórico com os contadores de cada execução. Duplo clique abre os resultados dela.
+- **Eventos:** tudo que rolou ou está rolando, ao vivo. Filtra por execução, nível (ação, simulação,
+  aviso, erro) e texto. Duplo clique mostra o evento completo.
+- **Resultados:** cada procuração processada, com os serviços, a data da procuração e o que aconteceu
+  no banco: gravado, inseriria, atualizaria (quais campos) ou igual. Clicar mostra a linha completa.
+
+Para a troca do robô antigo:
+1. Deixe o RPA ligado em **Simulação** junto com o antigo.
+2. Confira em Resultados se as procurações aparecem como **"igual ao banco"**.
+3. Só depois passe para **Produção**.
+

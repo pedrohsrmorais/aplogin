@@ -33,6 +33,52 @@ e o app envia a sessão para a API.
   das buscas (`/data/consultas.json`): quando cada documento foi procurado e quais não foram encontrados.
 - **Os jobs ficam em memória.** Um restart da API esvazia a fila; o espelho e o registro ficam.
 
+## RPA Proc (etapa final do rpa_proc_eletronica)
+
+O módulo `app/rpa_proc/` faz o que o robô `rpa_proc_eletronica` faz depois do login, como um
+**fluxo à parte**: usa a sessão de cada certificado salva no aplogin, sem login, sem
+PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na aba *Recebidas*:
+
+| Fase | O que faz |
+|---|---|
+| Em Análise | Extrai os dados do modal e grava. Valida no portal (Validar → Confirmar) **só CNPJ, nunca CPF**, só se o registro foi gravado e só com "Validar Em Análise" ligado |
+| Expirada / Cancelada | Extrai os dados do modal, incluindo "Dados do Cancelamento" |
+| Ativa | Lê o PDF da procuração (fitz → pypdf → OCR) e audita os serviços autorizados |
+
+- **Regras de negócio:** `regras.py` é cópia literal das funções do robô (auditoria de serviços,
+  "todos os serviços", datas, cancelamento).
+- **Gravação:** a linha vai para `cnpj_certificados` com a mesma chave
+  `(cnpj, certificado_sessao, validade)` e os mesmos nomes de `certificado_sessao` do robô
+  (`certificados_proc.py`).
+- **Plano:** vem do espelho do aplogin (a lista *Recebidas* já lida de cada certificado).
+- **Cache:** igual ao `cnpj_ja_processado` do robô. Um item já extraído por completo, com o mesmo
+  status, é pulado. Extração incompleta sempre é re-tentada.
+
+**Modos**
+- **Simulação (padrão):** não grava e não valida. Compara cada procuração com o banco e registra
+  se *inseriria*, *atualizaria* (quais campos) ou se está *igual ao banco*.
+- **Produção:** grava (upsert). A validação de "Em Análise" é uma chave separada, desligada por padrão.
+- **Proteção de serviços** (ligada por padrão): se a leitura atual vier incompleta (ex.: PDF sem texto),
+  o upsert mantém os serviços que já estão no banco, em vez de apagá-los.
+
+**Segmentação**
+- O módulo tem navegador próprio (aberto e fechado a cada execução), agendador próprio e dados em
+  `/data/rpa_proc/`.
+- Ele só **lê** as sessões e o espelho. Não muda status de sessão, cookies, espelho nem a fila de CNPJs.
+
+**Agenda:** com o RPA ligado, dentro da janela (padrão 00:00–08:00), uma execução começa quando a
+anterior terminou há `intervalo_min` minutos. "Executar agora" ignora a janela.
+
+**Registro** (`/data/rpa_proc/`)
+- `eventos.jsonl`: tudo que rolou.
+- `execucoes.json`: o histórico das execuções.
+- `resultados/<execução>.jsonl`: cada procuração, com a linha gravada ou que seria gravada e as diferenças.
+- `debug_pdfs/`: PDFs com texto insuficiente.
+
+Rotas: `GET /api/rpa-proc/status` · `PUT /config` · `POST /executar` · `POST /parar` ·
+`GET /execucoes` · `GET /execucoes/{id}/resultados` · `GET /eventos?desde=&execucao=&nivel=` ·
+`DELETE /cache?modo=`. Variáveis: veja a seção RPA Proc do `.env.example`.
+
 ## Rotas
 
 Todas exigem o header `x-api-secret`, menos `/api/health`.

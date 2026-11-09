@@ -50,6 +50,8 @@ import customtkinter as ctk
 import requests
 import websocket
 
+from rpa_proc_ui import PaginaRpaProc
+
 # ── Configuração ──────────────────────────────────────────────────────────────
 
 CONGELADO = getattr(sys, "frozen", False)                       # rodando como .exe (PyInstaller)
@@ -121,6 +123,7 @@ PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga
 PORTA_USAR_BASE  = 9340            # Chrome do "Usar sessão": 9340 + id do certificado
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
 ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA = "Sessões", "CNPJs", "Procurar", "Fila"
+ABA_RPA = "RPA Proc"
 INTERVALO_FILA_MS = 2000           # atualização da fila / das buscas em andamento
 CLIENTE          = f"{os.getenv('USERNAME') or os.getenv('USER') or '?'}@{platform.node()}"
 ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
@@ -513,8 +516,8 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 
 # ── Interface ─────────────────────────────────────────────────────────────────
 
-PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA]
-RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras"}
+PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA, ABA_RPA]
+RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc"}
 
 
 def saudacao(nome: str) -> str:
@@ -629,7 +632,7 @@ class DialogLeitura(ctk.CTkToplevel):
         self.destroy()
 
 
-class App(ctk.CTk):
+class App(PaginaRpaProc, ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"Receita — Sessões e CNPJs  ·  API {CONFIG['api_url']}")
@@ -648,6 +651,7 @@ class App(ctk.CTk):
         self._consultando_fila = False
         self._filtro_after = None
         self._usuario    = None          # nome de quem entrou (None = app bloqueado)
+        self.api         = api
         self._aba        = ABA_SESSOES
 
         self.grid_columnconfigure(1, weight=1)
@@ -689,7 +693,8 @@ class App(ctk.CTk):
         self._estilo_tabelas()
         self._paginas = {}
         for nome, montar in ((ABA_SESSOES, self._montar_aba_sessoes), (ABA_CNPJS, self._montar_aba_cnpjs),
-                             (ABA_PROCURAR, self._montar_aba_procurar), (ABA_FILA, self._montar_aba_fila)):
+                             (ABA_PROCURAR, self._montar_aba_procurar), (ABA_FILA, self._montar_aba_fila),
+                             (ABA_RPA, self._montar_aba_rpa)):
             pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
             pagina.grid(row=0, column=0, sticky="nsew")
             montar(pagina)
@@ -711,6 +716,7 @@ class App(ctk.CTk):
 
         self.mostrar(ABA_SESSOES)
         self.after(INTERVALO_FILA_MS, self._tick_fila)
+        self.after(INTERVALO_FILA_MS, self._rpa_tick)
         self.after(400, self.entrar)
 
     # ── Entrada (secret de login) ────────────────────────────────────────────
@@ -771,6 +777,8 @@ class App(ctk.CTk):
             return
         if nome == ABA_CNPJS and (self._espelho_sujo or time.time() - self._espelho_ts > 60):
             self.carregar_espelho()
+        elif nome == ABA_RPA:
+            self._rpa_ao_entrar()
         elif nome in (ABA_FILA, ABA_PROCURAR):
             self._tick_fila(agendar=False)
 
@@ -883,7 +891,9 @@ class App(ctk.CTk):
         estilo.map("Treeview", background=[("selected", "#1f6aa5")], foreground=[("selected", "#ffffff")])
         estilo.map("Treeview.Heading", background=[("active", cabeca)])
         self._cores_tag = {"ok": "#2e9e5b" if escuro else "#1e7a44", "ruim": "#e05a4a" if escuro else "#b03020",
-                           "neutro": "gray60", "rodando": "#4aa3e0" if escuro else "#1a6aad"}
+                           "neutro": "gray60", "rodando": "#4aa3e0" if escuro else "#1a6aad",
+                           "acao": "#b07cff" if escuro else "#6a2fb0", "simulacao": "#4aa3e0" if escuro else "#1a6aad",
+                           "aviso": "#e6a23c" if escuro else "#a8650a"}
 
     def _tabela(self, pai, colunas: list[tuple]) -> ttk.Treeview:
         quadro = ctk.CTkFrame(pai, fg_color="transparent")
@@ -891,7 +901,7 @@ class App(ctk.CTk):
         tabela = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", selectmode="extended")
         for chave, titulo, largura in colunas:
             tabela.heading(chave, text=titulo, anchor="w")
-            tabela.column(chave, width=largura, minwidth=40, anchor="w", stretch=chave in ("empresa", "resultado"))
+            tabela.column(chave, width=largura, minwidth=40, anchor="w", stretch=chave in ("empresa", "resultado", "mensagem", "nome"))
         rolagem = ctk.CTkScrollbar(quadro, command=tabela.yview)
         tabela.configure(yscrollcommand=rolagem.set)
         rolagem.pack(side="right", fill="y")

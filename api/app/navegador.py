@@ -63,6 +63,30 @@ def _script_session_storage(origin: str, dados: dict) -> str:
     )
 
 
+async def criar_contexto(browser: Browser, sessao: dict):
+    """Contexto com os cookies/storage/user agent capturados no login do app desktop.
+    Usado aqui e pelo RPA Proc (que tem navegador próprio)."""
+    origin  = sessao.get("origin")
+    storage = {"cookies": sessao.get("cookies") or [], "origins": []}
+    if origin and sessao.get("local_storage"):
+        storage["origins"].append({
+            "origin": origin,
+            "localStorage": [{"name": k, "value": str(v)} for k, v in sessao["local_storage"].items()],
+        })
+    ctx = await browser.new_context(
+        storage_state=storage,
+        user_agent=sessao.get("user_agent") or config.USER_AGENT_PADRAO,
+        locale="pt-BR",
+        timezone_id="America/Sao_Paulo",
+        viewport={"width": 1366, "height": 900},
+        accept_downloads=True,
+    )
+    ctx.set_default_timeout(config.NAV_TIMEOUT_S * 1000)
+    if origin and sessao.get("session_storage"):
+        await ctx.add_init_script(_script_session_storage(origin, sessao["session_storage"]))
+    return ctx
+
+
 @asynccontextmanager
 async def contexto_da_sessao(sessao: dict):
     """Contexto do Chromium com os cookies/storage capturados no login do app desktop."""
@@ -70,23 +94,7 @@ async def contexto_da_sessao(sessao: dict):
         await iniciar()
     async with _semaforo:
         browser = await _browser_vivo()
-        origin  = sessao.get("origin")
-        storage = {"cookies": sessao.get("cookies") or [], "origins": []}
-        if origin and sessao.get("local_storage"):
-            storage["origins"].append({
-                "origin": origin,
-                "localStorage": [{"name": k, "value": str(v)} for k, v in sessao["local_storage"].items()],
-            })
-        ctx = await browser.new_context(
-            storage_state=storage,
-            user_agent=sessao.get("user_agent") or config.USER_AGENT_PADRAO,
-            locale="pt-BR",
-            timezone_id="America/Sao_Paulo",
-            viewport={"width": 1366, "height": 900},
-        )
-        ctx.set_default_timeout(config.NAV_TIMEOUT_S * 1000)
-        if origin and sessao.get("session_storage"):
-            await ctx.add_init_script(_script_session_storage(origin, sessao["session_storage"]))
+        ctx = await criar_contexto(browser, sessao)
         try:
             yield ctx
         finally:

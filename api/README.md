@@ -4,7 +4,7 @@ API que guarda as sessões dos **9 certificados** do grupo na página
 [Minhas Autorizações de Acesso](https://servicos.receitafederal.gov.br/servico/autorizacoes/minhas-autorizacoes)
 da Receita Federal e responde **em qual certificado um CNPJ está autorizado** (aba *Recebidas*).
 
-O login não é automatizado: o operador loga pelo app desktop (`desktop/receita_app.py`)
+O login não é automatizado: o operador loga pelo app desktop (`desktop/receita_app.py`, ver `desktop/README.md`)
 e o app envia a sessão para a API.
 
 ## Fluxo

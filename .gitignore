@@ -67,5 +67,7 @@ __pycache__
 # Receita (API nova + app desktop)
 api/data/
 desktop/config.json
+desktop/.venv/
+desktop/entrega/
 desktop/_chrome_receita/
 .pytest_cache/

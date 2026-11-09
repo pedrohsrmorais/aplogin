@@ -1,4 +1,0 @@
-{
-  "api_url": "http://192.168.4.175:3068",
-  "api_secret": "o mesmo API_SECRET do .env da API"
-}

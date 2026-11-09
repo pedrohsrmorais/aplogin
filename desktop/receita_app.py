@@ -13,10 +13,15 @@ O que faz:
   - CONSULTAR CNPJ: pergunta à API em qual certificado o CNPJ aparece em "Recebidas"
     (empresa, validade e situação).
 
-Configuração (config.json ao lado do app, ou variáveis de ambiente):
-    { "api_url": "http://192.168.4.175:3068", "api_secret": "..." }
+Configuração (formato .env), da menor para a maior prioridade:
+    1. padrão:  API_URL=http://192.168.1.100:3068
+    2. embutida no .exe: o desktop/.env usado no build (build_exe.bat)
+    3. arquivo .env na mesma pasta do .exe (ou do .py)
+    4. variáveis de ambiente API_URL / API_SECRET
+Sem API_SECRET em nenhum lugar, o app pede na primeira vez e grava no .env ao lado do .exe.
 
-Dependências: pip install -r requirements.txt   (customtkinter, requests, websocket-client)
+Rodar:   python receita_app.py          (pip install -r requirements.txt)
+Gerar:   build_exe.bat                  (Windows → entrega\receita_app.exe)
 """
 
 import json
@@ -38,18 +43,45 @@ import websocket
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
-BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+CONGELADO = getattr(sys, "frozen", False)                       # rodando como .exe (PyInstaller)
+BASE_DIR  = Path(sys.executable).parent if CONGELADO else Path(__file__).resolve().parent
+ENV_LOCAL = BASE_DIR / ".env"
+ENV_EMBUTIDO = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "config_embutida.env"
+API_URL_PADRAO = "http://192.168.1.100:3068"
+
+
+def ler_env(arquivo: Path) -> dict:
+    """KEY=VALUE por linha; ignora vazias e comentários; aceita valor entre aspas."""
+    valores = {}
+    try:
+        linhas = arquivo.read_text(encoding="utf-8-sig").splitlines()
+    except (FileNotFoundError, OSError):
+        return valores
+    for linha in linhas:
+        linha = linha.strip()
+        if not linha or linha.startswith("#") or "=" not in linha:
+            continue
+        chave, valor = linha.split("=", 1)
+        valores[chave.strip()] = valor.strip().strip('"').strip("'")
+    return valores
 
 
 def _carregar_config() -> dict:
-    cfg = {}
-    arquivo = BASE_DIR / "config.json"
-    if arquivo.exists():
-        cfg = json.loads(arquivo.read_text(encoding="utf-8"))
-    return {
-        "api_url":    os.getenv("API_URL", cfg.get("api_url", "http://localhost:3068")).rstrip("/"),
-        "api_secret": os.getenv("API_SECRET", cfg.get("api_secret", "")),
-    }
+    cfg = {"API_URL": API_URL_PADRAO, "API_SECRET": ""}
+    for fonte in (ler_env(ENV_EMBUTIDO), ler_env(ENV_LOCAL),
+                  {k: os.environ[k] for k in ("API_URL", "API_SECRET") if os.environ.get(k)}):
+        cfg.update({k: v for k, v in fonte.items() if k in cfg and v})
+    url = cfg["API_URL"].rstrip("/")
+    if "://" not in url:
+        url = "http://" + url          # aceita "192.168.1.100:3068"
+    return {"api_url": url, "api_secret": cfg["API_SECRET"]}
+
+
+def salvar_env_local(chave: str, valor: str):
+    """Grava/atualiza uma chave no .env ao lado do app (mantém as outras linhas)."""
+    linhas = ENV_LOCAL.read_text(encoding="utf-8").splitlines() if ENV_LOCAL.exists() else []
+    linhas = [l for l in linhas if not l.strip().startswith(f"{chave}=")] + [f"{chave}={valor}"]
+    ENV_LOCAL.write_text("\n".join(linhas) + "\n", encoding="utf-8")
 
 
 CONFIG = _carregar_config()
@@ -89,8 +121,14 @@ class Api:
         self.url, self.secret = url, secret
 
     def _req(self, metodo: str, caminho: str, timeout: float = 30, **kw) -> dict:
-        r = requests.request(metodo, f"{self.url}/api{caminho}", timeout=timeout,
-                             headers={"x-api-secret": self.secret}, **kw)
+        try:
+            r = requests.request(metodo, f"{self.url}/api{caminho}", timeout=timeout,
+                                 headers={"x-api-secret": self.secret}, **kw)
+        except requests.ConnectionError:
+            raise RuntimeError(f"sem conexão com a API em {self.url} — ela está no ar? "
+                               f"O endereço/porta (API_URL) está certo?") from None
+        except requests.Timeout:
+            raise RuntimeError(f"a API em {self.url} demorou mais de {int(timeout)}s para responder") from None
         try:
             corpo = r.json()
         except ValueError:
@@ -270,7 +308,7 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("Receita — Sessões dos certificados")
+        self.title(f"Receita — Sessões dos certificados  ·  API {CONFIG['api_url']}")
         self.geometry("1050x680")
         self.minsize(860, 520)
         self._ocupado   = False
@@ -282,6 +320,8 @@ class App(ctk.CTk):
         topo.pack(fill="x", padx=16, pady=(14, 4))
         ctk.CTkLabel(topo, text="Sessões da Receita Federal",
                      font=ctk.CTkFont(size=18, weight="bold")).pack(side="left")
+        ctk.CTkButton(topo, text="⚙ Secret", width=80, fg_color="gray40", hover_color="gray30",
+                      command=lambda: self.pedir_secret("Informe o API_SECRET da API.")).pack(side="right", padx=(6, 0))
         ctk.CTkButton(topo, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right")
         ctk.CTkButton(topo, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="right", padx=6)
         ctk.CTkButton(topo, text="Logar inativos", width=120, fg_color=COR_LOGAR,
@@ -301,11 +341,28 @@ class App(ctk.CTk):
         self._lista = ctk.CTkScrollableFrame(self)
         self._lista.pack(fill="both", expand=True, padx=16, pady=6)
 
-        self._status = ctk.CTkLabel(self, text="", anchor="w")
+        self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1000)
         self._status.pack(fill="x", padx=18, pady=(0, 10))
 
-        if not CONFIG["api_secret"]:
-            self.status("Configure api_secret em config.json (ou API_SECRET no ambiente).")
+        if CONFIG["api_secret"]:
+            self.carregar()
+        else:
+            self.after(300, lambda: self.pedir_secret("Primeiro uso: informe o API_SECRET da API."))
+
+    def pedir_secret(self, motivo: str):
+        """Pede o secret, grava no .env ao lado do app e recarrega a lista."""
+        dialogo = ctk.CTkInputDialog(title="Secret da API",
+                                     text=f"{motivo}\n\nAPI: {CONFIG['api_url']}\n(fica salvo em {ENV_LOCAL})")
+        valor = (dialogo.get_input() or "").strip()
+        if not valor:
+            if not CONFIG["api_secret"]:
+                self.status(f"Sem API_SECRET o app não fala com a API. Clique em '⚙ Secret' ou crie {ENV_LOCAL}.")
+            return
+        CONFIG["api_secret"] = api.secret = valor
+        try:
+            salvar_env_local("API_SECRET", valor)
+        except OSError as e:
+            self.status(f"Secret em uso, mas não consegui gravar {ENV_LOCAL}: {e}")
         self.carregar()
 
     # ── Helpers ───────────────────────────────────────────────────────────────
@@ -340,8 +397,10 @@ class App(ctk.CTk):
             w.destroy()
         if erro:
             self.status(f"Erro ao falar com a API: {erro}")
-            ctk.CTkLabel(self._lista, text=f"Não foi possível conectar em {CONFIG['api_url']}.\n{erro}",
-                         text_color=COR_INATIVA).pack(pady=20)
+            ctk.CTkLabel(self._lista, text=f"Não foi possível falar com a API.\n\n{erro}",
+                         text_color=COR_INATIVA, wraplength=820, justify="center").pack(pady=20)
+            if "secret" in str(erro).lower():
+                self.after(200, lambda: self.pedir_secret(f"A API recusou o secret ({erro})."))
             return
         self._sessions = sessions
         ativas = sum(1 for s in sessions if s["ativa"])
@@ -380,7 +439,8 @@ class App(ctk.CTk):
 
         detalhe = s.get("motivo") if not s["ativa"] else None
         if detalhe:
-            ctk.CTkLabel(card, text=detalhe, text_color=COR_INATIVA, font=ctk.CTkFont(size=11),
+            cor_detalhe = COR_NEUTRA if s["status"] == "sem_login" else COR_INATIVA
+            ctk.CTkLabel(card, text=detalhe, text_color=cor_detalhe, font=ctk.CTkFont(size=11),
                          wraplength=800, justify="left").grid(row=1, column=0, columnspan=4, padx=12,
                                                               pady=(0, 6), sticky="w")
 

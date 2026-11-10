@@ -124,6 +124,27 @@ Exemplo de resposta da consulta:
 }
 ```
 
+## aplogs (monitoramento)
+
+Com `APLOGS_URL` e `APLOGS_KEY` no `.env`, a API se conecta à **aplogs** (central de logs e monitoramento,
+repo `Grupo-Studio/aplogs`, porta 3070) e aparece lá como **RPA Procurações Eletrônicas**. O módulo é
+`app/aplogs.py`. Sem as duas variáveis, nada é enviado.
+
+| A cada | O que vai |
+|---|---|
+| 5 s | Logs novos do log técnico (nível ≥ `APLOGS_NIVEL_LOG`, padrão INFO) e os jobs que mudaram: execuções do RPA Proc (com progresso por certificado) e leituras de certificado |
+| 30 s (`APLOGS_INTERVALO_S`) | Heartbeat com sessões ativas, fila de CNPJ e estado do RPA Proc; a fila `busca_cnpj`; os problemas atuais |
+| Ao desligar | Os logs que faltam e um heartbeat `parando` (a aplogs entende que foi desligamento, não queda) |
+
+- **Problemas** (envio de estado: o que some é resolvido sozinho na aplogs): `sessao:<id>` para cada certificado
+  inativo ou sem login (aviso), `rpa_proc:execucao` quando a última execução falhou (erro) e
+  `rpa_proc:erros_itens` quando ela terminou com itens com erro (aviso).
+- **Status:** `degradado` quando nenhuma sessão está ativa ou a última execução do RPA Proc falhou; `ok` no resto.
+  Se a API parar de mandar heartbeat, a aplogs marca **offline** e abre um problema crítico.
+- Se a aplogs estiver fora, a API segue normal: os envios falham em silêncio (um aviso no log) e os logs vão
+  quando ela voltar, enquanto estiverem no buffer de memória.
+- `GET /api/health` mostra o estado da conexão em `aplogs`.
+
 ## Subir com Docker
 
 Na raiz do repositório:

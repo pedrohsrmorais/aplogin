@@ -14,6 +14,9 @@ services:
     volumes:
       - receita-data:/data          # sessões (cookies) e HTML das leituras
     shm_size: "1gb"                 # o Chromium usa /dev/shm
+    extra_hosts:
+      # aplogs na mesma máquina: APLOGS_URL=http://host.docker.internal:3070
+      - "host.docker.internal:host-gateway"
 
 volumes:
   receita-data:

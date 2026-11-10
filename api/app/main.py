@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import certificados, config, consulta, cookies, espelho, jobs, logs, navegador, session_status, store
+from . import aplogs, certificados, config, consulta, cookies, espelho, jobs, logs, navegador, session_status, store
 from .rpa_proc import agendador as rpa_agendador
 from .rpa_proc import rotas as rpa_rotas
 
@@ -59,6 +59,7 @@ async def lifespan(_app: FastAPI):
     rpa_agendador.iniciar()        # RPA Proc: fluxo à parte (navegador e dados próprios)
     logger.info(f"Navegador pronto | {len(certificados.listar())} certificados | página: {config.URL_AUTORIZACOES}")
     tarefa = asyncio.create_task(_keepalive()) if config.KEEPALIVE_INTERVALO_S > 0 else None
+    aplogs.iniciar(VERSAO)          # heartbeat/logs/jobs para a aplogs (só com APLOGS_URL + APLOGS_KEY)
     try:
         yield
     finally:
@@ -66,12 +67,13 @@ async def lifespan(_app: FastAPI):
             tarefa.cancel()
         jobs.encerrar()
         await rpa_agendador.encerrar()
+        await aplogs.encerrar()     # avisa a aplogs que foi desligamento normal (não queda)
         await navegador.encerrar()
 
 
-VERSAO   = "2.4.0"
+VERSAO   = "2.5.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs"]
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
@@ -119,7 +121,8 @@ def _resumo(cert: dict, sessao: dict) -> dict:
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "status": "online", "versao": VERSAO, "recursos": RECURSOS, "timestamp": store.agora_iso()}
+    return {"ok": True, "status": "online", "versao": VERSAO, "recursos": RECURSOS, "timestamp": store.agora_iso(),
+            "aplogs": aplogs.situacao()}
 
 
 @app.get("/api/logs", dependencies=[Depends(autenticar)])

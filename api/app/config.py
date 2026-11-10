@@ -56,3 +56,14 @@ CONSULTA_CACHE_S      = _int("CONSULTA_CACHE_S", 120)
 CONSULTA_WORKERS      = _int("CONSULTA_WORKERS", 4)
 # Verificação periódica das sessões ativas (mantém a sessão viva). 0 = desligado.
 KEEPALIVE_INTERVALO_S = _int("KEEPALIVE_INTERVALO_S", 600)
+
+# ── aplogs (central de logs e monitoramento) ─────────────────────────────────
+# Com APLOGS_URL e APLOGS_KEY, a API manda heartbeat, logs, problemas, jobs e filas para a aplogs.
+# Sem eles, não manda nada (e nada muda no funcionamento).
+APLOGS_URL         = os.getenv("APLOGS_URL", "").strip().rstrip("/")
+APLOGS_KEY         = os.getenv("APLOGS_KEY", "").strip()                     # = APLOGS_INGEST_KEY da aplogs
+APLOGS_SERVICO     = os.getenv("APLOGS_SERVICO", "rpa-procuracoes-eletronicas").strip()
+APLOGS_NOME        = os.getenv("APLOGS_NOME", "RPA Procurações Eletrônicas").strip()
+APLOGS_GRUPO       = os.getenv("APLOGS_GRUPO", "Receita").strip() or None
+APLOGS_INTERVALO_S = max(5, _int("APLOGS_INTERVALO_S", 30))                  # heartbeat
+APLOGS_NIVEL_LOG   = os.getenv("APLOGS_NIVEL_LOG", "INFO").strip().upper()   # nível mínimo dos logs enviados

@@ -32,6 +32,9 @@ HTML_DIR         = DATA_DIR / "html"
 CERTIFICADOS_JSON = Path(os.getenv("CERTIFICADOS_JSON", str(BASE_DIR / "certificados.json")))
 
 # ── Receita Federal ──────────────────────────────────────────────────────────
+# Portal principal: é o endereço que as automações recebem junto com a sessão reservada.
+URL_PORTAL = os.getenv("URL_PORTAL", "https://servicos.receitafederal.gov.br/")
+# Página usada para conferir se a sessão está viva (login, Verificar e session renewer).
 URL_AUTORIZACOES = os.getenv(
     "URL_AUTORIZACOES",
     "https://servicos.receitafederal.gov.br/servico/autorizacoes/minhas-autorizacoes",
@@ -41,7 +44,7 @@ URL_AUTORIZACOES = os.getenv(
 HEADLESS          = _bool("HEADLESS", True)
 CHROMIUM_PATH     = os.getenv("CHROMIUM_PATH") or None   # vazio = Chromium do Playwright
 NAV_TIMEOUT_S     = _int("NAV_TIMEOUT_S", 45)            # tempo máx. para a página montar a tabela
-MAX_PAGINAS       = _int("MAX_PAGINAS", 30)              # páginas da tabela "Recebidas" lidas no máximo
+MAX_PAGINAS       = _int("MAX_PAGINAS", 1)               # páginas da tabela "Recebidas" lidas na verificação
 MAX_PARALELO      = _int("MAX_PARALELO", 3)              # sessões verificadas ao mesmo tempo
 USER_AGENT_PADRAO = os.getenv(
     "USER_AGENT",
@@ -49,21 +52,29 @@ USER_AGENT_PADRAO = os.getenv(
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
 )
 
-# ── Regras ───────────────────────────────────────────────────────────────────
-# Consulta de CNPJ reaproveita a lista "Recebidas" lida há menos que isso (0 = sempre lê de novo).
-CONSULTA_CACHE_S      = _int("CONSULTA_CACHE_S", 120)
-# Buscas de CNPJ processadas ao mesmo tempo pela fila (POST /api/cnpj/jobs).
-CONSULTA_WORKERS      = _int("CONSULTA_WORKERS", 4)
-# Verificação periódica das sessões ativas (mantém a sessão viva). 0 = desligado.
+# ── Sessões ──────────────────────────────────────────────────────────────────
+# Quantas sessões cada certificado tem (sessão 1..N). Um certificado pode ter um número próprio
+# com o campo "sessoes" no certificados.json.
+SESSOES_POR_CERTIFICADO = max(1, min(_int("SESSOES_POR_CERTIFICADO", 5), 50))
+# Session renewer: a cada N segundos abre a página com cada sessão ativa e livre (mantém viva
+# e marca como inativa a que caiu). As ocupadas ficam de fora. 0 = desligado.
 KEEPALIVE_INTERVALO_S = _int("KEEPALIVE_INTERVALO_S", 600)
 
+# ── Reservas (fila de sessões) ───────────────────────────────────────────────
+# Quanto tempo uma reserva dura se a automação não pedir outro valor nem renovar.
+RESERVA_DURACAO_S   = max(30, _int("RESERVA_DURACAO_S", 1800))
+# Maior duração que uma automação pode pedir (por pedido ou renovação).
+RESERVA_MAX_S       = max(RESERVA_DURACAO_S, _int("RESERVA_MAX_S", 4 * 3600))
+# Maior espera na fila que uma automação pode pedir quando não há sessão livre.
+RESERVA_ESPERA_MAX_S = max(0, _int("RESERVA_ESPERA_MAX_S", 600))
+
 # ── aplogs (central de logs e monitoramento) ─────────────────────────────────
-# Com APLOGS_URL e APLOGS_KEY, a API manda heartbeat, logs, problemas, jobs e filas para a aplogs.
+# Com APLOGS_URL e APLOGS_KEY, a API manda heartbeat, logs, problemas e a fila de reservas para a aplogs.
 # Sem eles, não manda nada (e nada muda no funcionamento).
 APLOGS_URL         = os.getenv("APLOGS_URL", "").strip().rstrip("/")
 APLOGS_KEY         = os.getenv("APLOGS_KEY", "").strip()                     # = APLOGS_INGEST_KEY da aplogs
-APLOGS_SERVICO     = os.getenv("APLOGS_SERVICO", "rpa-procuracoes-eletronicas").strip()
-APLOGS_NOME        = os.getenv("APLOGS_NOME", "RPA Procurações Eletrônicas").strip()
+APLOGS_SERVICO     = os.getenv("APLOGS_SERVICO", "aplogin-sessoes-receita").strip()
+APLOGS_NOME        = os.getenv("APLOGS_NOME", "Sessões Receita (aplogin)").strip()
 APLOGS_GRUPO       = os.getenv("APLOGS_GRUPO", "Receita").strip() or None
 APLOGS_INTERVALO_S = max(5, _int("APLOGS_INTERVALO_S", 30))                  # heartbeat
 APLOGS_NIVEL_LOG   = os.getenv("APLOGS_NIVEL_LOG", "INFO").strip().upper()   # nível mínimo dos logs enviados

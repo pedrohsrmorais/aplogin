@@ -2,25 +2,23 @@
 aplogs.py
 =========
 Integração com a aplogs (central de logs e monitoramento do grupo). Este serviço aparece lá
-como "RPA Procurações Eletrônicas" (APLOGS_NOME / APLOGS_SERVICO).
+como "Sessões Receita (aplogin)" (APLOGS_NOME / APLOGS_SERVICO).
 
 Liga sozinho quando APLOGS_URL e APLOGS_KEY estão no .env. O que é enviado:
 
   a cada 5 s           logs novos (do log técnico em memória, nível >= APLOGS_NIVEL_LOG)
-                       jobs que mudaram: execuções do RPA Proc (com progresso) e leituras de certificado
-  a cada INTERVALO     heartbeat: status + a ROTINA do RPA Proc (ligado, modo, janela, intervalo,
-                       fases, certificados, próxima execução, última execução), sessões ativas e fila
-                       fila "busca_cnpj" (na fila / rodando / concluídos / erros)
-                       problemas (envio de estado): sessões inativas, falhas do RPA Proc e da rotina
-                       (agendador parado, execução agendada que não começou, certificados da rotina
-                       sem sessão ativa)
-  ao mudar a rotina    heartbeat + problemas na hora (≤ 5 s); a mudança, com quem mudou, vai nos logs
+  a cada INTERVALO     heartbeat: status + sessões (livres, ocupadas, inativas, sem login) no total e
+                       por certificado, reservas em andamento e quem espera na fila
+                       fila "reservas_sessoes" (esperando / ocupadas / livres)
+                       problemas (envio de estado): certificados sem nenhuma sessão utilizável
+                       (erro) e certificados com sessões inativas ou sem login (aviso)
   ao desligar          logs pendentes + heartbeat "parando" (a aplogs entende que não foi queda)
 
 Nada aqui pode atrapalhar a API: os envios rodam numa thread, com timeout curto, e qualquer
 falha só é anotada (uma vez) no log. Se a aplogs ficar fora, os logs esperam no buffer de
 memória (logs.py) e vão quando ela voltar.
 """
+
 
 import asyncio
 import json
@@ -29,7 +27,7 @@ import socket
 import urllib.request
 from datetime import datetime, timezone
 
-from . import certificados, config, jobs, logs, store
+from . import config, logs, reservas
 
 logger = logging.getLogger("aplogs")
 
@@ -41,11 +39,10 @@ _estado = {
     "versao": None,
     "iniciado_em": None,
     "ultimo_log": 0,           # seq do último log enviado
-    "jobs_enviados": {},       # id → assinatura do último estado enviado
     "conectado": None,         # None = ainda não tentou
     "ultimo_envio": None,
     "ultimo_erro": None,
-    "forcar_completo": False,  # a rotina do RPA mudou: manda heartbeat/problemas no próximo tick
+    "forcar_completo": False,  # manda heartbeat/problemas no próximo tick
 }
 
 
@@ -54,7 +51,7 @@ def ativo() -> bool:
 
 
 def avisar_mudanca():
-    """Chamado quando a configuração do RPA Proc muda: a aplogs recebe a rotina nova em até TICK_S."""
+    """A aplogs recebe o heartbeat e os problemas em até TICK_S."""
     _estado["forcar_completo"] = True
 
 
@@ -93,81 +90,35 @@ def _post(caminho: str, corpo: dict) -> bool:
 
 # ── O que é enviado ───────────────────────────────────────────────────────────
 
-def _sessoes() -> list[tuple[dict, dict]]:
-    return [(c, store.ler(c["id"])) for c in certificados.listar()]
-
-
-def _rpa():
-    """Módulo do RPA Proc (import tardio: evita import circular no arranque)."""
-    from .rpa_proc import agendador, registro
-    return agendador, registro
-
-
-def _data_curta(iso: str | None) -> str | None:
-    """'2026-11-11T15:05:00' (ou com fuso) → '11/11 15:05' na hora local, para o card da aplogs."""
-    if not iso:
-        return None
-    try:
-        d = datetime.fromisoformat(iso)
-        if d.tzinfo:
-            d = d.astimezone().replace(tzinfo=None)
-        return d.strftime("%d/%m %H:%M")
-    except ValueError:
-        return iso
-
-
 def montar_heartbeat(status_override: str | None = None) -> dict:
-    """Os campos simples de 'dados' aparecem no card da aplogs (os 8 primeiros, até 2 níveis):
-    por isso a rotina do RPA vem primeiro, com o resumo, e o detalhe vai em rpa_proc.rotina."""
-    sessoes = _sessoes()
-    ativas = [c["nome"] for c, s in sessoes if s.get("status") == "active"]
-    inativas = [c["nome"] for c, s in sessoes if s.get("status") != "active"]
-    dados = {}
-    status, partes = "ok", []
-    try:
-        agendador, registro = _rpa()
-        rotina = agendador.resumo_rotina()
-        exec_atual = agendador.rodando()
-        ultima = next(iter(registro.execucoes(1)), None)
-        dados["rpa_proc"] = {
-            "ligado": rotina["ligado"], "modo": rotina["modo"], "janela": rotina["janela"],
-            "proxima_execucao": _data_curta(rotina["proxima_execucao"]),
-            "ultima_execucao": (f"{ultima.get('status')} {_data_curta(ultima.get('fim') or ultima.get('inicio'))}"
-                                if ultima else None),
-            "rodando": exec_atual.id if exec_atual else None,
-            "rotina": rotina,
-            "ultima": ({"id": ultima["id"], "origem": ultima.get("origem"), "modo": ultima.get("modo"),
-                        "status": ultima.get("status"), "inicio": ultima.get("inicio"), "fim": ultima.get("fim"),
-                        "contagem": ultima.get("contagem")} if ultima else None),
-        }
-        if rotina["ligado"]:
-            partes.append(f"RPA ligado · {rotina['modo'].upper()} · janela {rotina['janela']}"
-                          + (f" · próxima {_data_curta(rotina['proxima_execucao'])}" if rotina["proxima_execucao"] else ""))
-        else:
-            partes.append("RPA desligado")
-        if exec_atual:
-            partes.append("RPA Proc rodando")
-        if ultima and ultima.get("status") == "erro":
-            status = "degradado"
-            partes.append("última execução do RPA Proc falhou")
-        graves = [p for p in agendador.saude() if p["severidade"] in ("erro", "critico")]
-        if graves:
-            status = "degradado"
-            partes += [p["titulo"] for p in graves]
-    except Exception:
-        logger.debug("[aplogs] sem dados do RPA Proc", exc_info=True)
-    dados["sessoes"] = {"ativas": len(ativas), "total": len(sessoes), "inativas": inativas}
-    dados["fila_cnpj"] = jobs.contagem()
-    partes.insert(0, f"{len(ativas)}/{len(sessoes)} sessões ativas")
-    if sessoes and not ativas:
+    """Os campos simples de 'dados' aparecem no card da aplogs (os 8 primeiros, até 2 níveis)."""
+    visao = reservas.visao_geral()
+    tot = {k: sum(c["contagem"][k] for c in visao)
+           for k in ("total", "livres", "ocupadas", "verificando", "inativas", "sem_login", "esperando")}
+    sem_nenhuma = [c["certificado"]["nome"] for c in visao
+                   if c["contagem"]["livres"] + c["contagem"]["ocupadas"] + c["contagem"]["verificando"] == 0]
+    status = "ok"
+    partes = [f"{tot['livres']} livre(s), {tot['ocupadas']} ocupada(s) de {tot['total']} sessões"]
+    if tot["esperando"]:
+        partes.append(f"{tot['esperando']} automação(ões) esperando sessão")
+    if sem_nenhuma:
         status = "degradado"
-        partes.append("nenhuma sessão ativa")
+        partes.append("sem sessão: " + ", ".join(sem_nenhuma))
+    dados = {
+        "sessoes": tot,
+        "certificados": {c["certificado"]["nome"]: (f"{c['contagem']['livres']} livre(s), "
+                                                    f"{c['contagem']['ocupadas']} ocupada(s), "
+                                                    f"{c['contagem']['inativas'] + c['contagem']['sem_login']} fora")
+                         for c in visao},
+        "reservas": [{"certificado": c["certificado"]["nome"], **r} for c in visao for r in c["reservas"]],
+        "esperando": [{"certificado": c["certificado"]["nome"], **e} for c in visao for e in c["esperando"]],
+    }
     return {
         "versao": _estado["versao"], "grupo": config.APLOGS_GRUPO,
         "host": socket.gethostname(), "intervalo_s": config.APLOGS_INTERVALO_S,
         "iniciado_em": _estado["iniciado_em"],
-        "descricao": "API de sessões da Receita (Minhas Autorizações) + RPA Proc (etapa final do "
-                     "rpa_proc_eletronica).",
+        "descricao": "Gerenciador de sessões da Receita Federal: várias sessões por certificado, "
+                     "reservadas pelas automações do time (fila de sessões).",
         "status": status_override or status,
         "mensagem": "desligamento normal" if status_override == "parando" else " · ".join(partes),
         "dados": dados,
@@ -177,99 +128,39 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
 def montar_problemas() -> dict:
     """Envio de ESTADO: só os problemas que existem agora (a aplogs resolve os que sumirem)."""
     problemas = []
-    for c, s in _sessoes():
-        st = s.get("status") or "sem_login"
-        if st == "active":
-            continue
-        sem_login = st == "sem_login"
-        problemas.append({
-            "chave": f"sessao:{c['id']}",
-            "titulo": f"{'Sem login' if sem_login else 'Sessão inativa'}: {c['nome']}",
-            "descricao": (f"{s.get('motivo') or ''}".strip() +
-                          (f" · última verificação {s['last_check_at']}" if s.get("last_check_at") else "") +
-                          " — faça o login do certificado no app (aba Sessões).").strip(" ·"),
-            "severidade": "aviso",
-            "dados": {"certificado_id": c["id"], "status": st},
-        })
-    try:
-        _agendador, registro = _rpa()
-        ultima = next(iter(registro.execucoes(1)), None)
-        if ultima and ultima.get("status") == "erro":
-            problemas.append({"chave": "rpa_proc:execucao", "severidade": "erro",
-                              "titulo": "RPA Proc: a última execução falhou",
-                              "descricao": f"Execução {ultima['id']}: {ultima.get('motivo') or 'sem motivo'}",
-                              "dados": {"execucao": ultima["id"]}})
-        erros = ((ultima or {}).get("contagem") or {}).get("erros", 0)
-        if ultima and ultima.get("status") != "rodando" and erros:
-            problemas.append({"chave": "rpa_proc:erros_itens", "severidade": "aviso",
-                              "titulo": f"RPA Proc: {erros} erro(s) na última execução",
-                              "descricao": f"Execução {ultima['id']} ({ultima.get('status')}). "
-                                           "Veja os logs do módulo rpa_proc e a sub-aba Logs do app.",
-                              "dados": {"execucao": ultima["id"], "erros": erros}})
-        problemas += _agendador.saude()          # rotina: agendador parado, atrasada, certificados sem sessão
-    except Exception:
-        logger.debug("[aplogs] sem problemas do RPA Proc", exc_info=True)
-    return {"sincronizar": ["sessao:", "rpa_proc:"], "problemas": problemas}
-
-
-_STATUS_RPA = {"rodando": "rodando", "concluida": "ok", "erro": "erro", "interrompida": "interrompido"}
-
-
-def _job_rpa(e: dict) -> dict:
-    certs = e.get("certificados") or []
-    feitos = sum(1 for c in certs if c.get("status") not in ("na fila", "rodando"))
-    k = e.get("contagem") or {}
-    atual = e.get("atual") or {}
-    resumo = (f"{k.get('processados', 0)} processado(s), {k.get('pulados_cache', 0)} pulado(s) pelo cache, "
-              f"{k.get('erros', 0)} erro(s)")
-    if e.get("modo") == "producao":
-        resumo += f", {k.get('gravados', 0)} gravado(s), {k.get('validados', 0)} validado(s)"
-    else:
-        resumo += f" · simulação: inseriria {k.get('inseriria', 0)}, atualizaria {k.get('atualizaria', 0)}"
-    if e.get("motivo"):
-        resumo = f"{e['motivo']} — {resumo}"
-    return {
-        "id": f"rpa_proc:{e['id']}", "tipo": "rpa_proc",
-        "nome": f"RPA Proc · {e.get('origem')} · {str(e.get('modo', '')).upper()}",
-        "status": _STATUS_RPA.get(e.get("status"), "rodando"),
-        "progresso": round(100 * feitos / len(certs), 1) if certs else None,
-        "etapa": " · ".join(str(v) for v in (atual.get("certificado"), atual.get("fase"), atual.get("item")) if v) or None,
-        "mensagem": resumo, "iniciado_em": e.get("inicio"), "terminado_em": e.get("fim"),
-        "dados": {"contagem": k, "certificados": [{"nome": c.get("nome"), "status": c.get("status")} for c in certs]},
-    }
-
-
-def _job_leitura(j: dict) -> dict:
-    r = j.get("resultado") or {}
-    return {"id": f"leitura:{j['id']}", "tipo": "leitura_certificado", "nome": j.get("documento"),
-            "status": j["status"], "etapa": j.get("etapa"), "mensagem": r.get("mensagem") or j.get("erro"),
-            "criado_em": j.get("criado_em"), "iniciado_em": j.get("iniciado_em"),
-            "terminado_em": j.get("terminado_em"), "duracao_s": j.get("duracao_s"),
-            "dados": {"cliente": j.get("cliente"), "total_recebidas": r.get("total_recebidas")}}
-
-
-def montar_jobs() -> list[dict]:
-    """Só os que mudaram desde o último envio."""
-    candidatos = []
-    try:
-        _agendador, registro = _rpa()
-        candidatos += [_job_rpa(e) for e in registro.execucoes(5)]
-    except Exception:
-        logger.debug("[aplogs] sem execuções do RPA Proc", exc_info=True)
-    candidatos += [_job_leitura(j) for j in jobs.listar(limite=300) if j.get("tipo") == "leitura"]
-    novos = []
-    for j in candidatos:
-        assinatura = json.dumps([j["status"], j.get("progresso"), j.get("etapa"), j.get("mensagem")], default=str)
-        if _estado["jobs_enviados"].get(j["id"]) != assinatura:
-            novos.append((j, assinatura))
-    return novos
+    for c in reservas.visao_geral():
+        cert, k = c["certificado"], c["contagem"]
+        fora = k["inativas"] + k["sem_login"]
+        utilizaveis = k["livres"] + k["ocupadas"] + k["verificando"]
+        if utilizaveis == 0:
+            problemas.append({
+                "chave": f"certificado:{cert['id']}", "severidade": "erro",
+                "titulo": f"{cert['nome']}: nenhuma sessão utilizável",
+                "descricao": f"As {k['total']} sessões estão inativas ou sem login "
+                             f"({k['inativas']} inativa(s), {k['sem_login']} sem login). As automações não "
+                             f"conseguem reservar. Faça o login no app (página Sessões).",
+                "dados": {"certificado_id": cert["id"], **k},
+            })
+        elif fora:
+            problemas.append({
+                "chave": f"certificado:{cert['id']}", "severidade": "aviso",
+                "titulo": f"{cert['nome']}: {fora} de {k['total']} sessões fora do ar",
+                "descricao": f"{k['inativas']} inativa(s), {k['sem_login']} sem login. Faça o login delas no "
+                             f"app (página Sessões).",
+                "dados": {"certificado_id": cert["id"], **k},
+            })
+    return {"sincronizar": ["certificado:", "sessao:", "rpa_proc:"], "problemas": problemas}
 
 
 def montar_filas() -> list[dict]:
-    c = jobs.contagem()
-    return [{"nome": "busca_cnpj", "pendentes": c["fila"], "rodando": c["rodando"], "concluidos": c["ok"],
-             "erros": c["erro"], "workers": config.CONSULTA_WORKERS,
-             "dados": {"descricao": "Fila de buscas de CNPJ/CPF e leituras de certificado"}}]
+    visao = reservas.visao_geral()
+    return [{"nome": "reservas_sessoes",
+             "pendentes": sum(c["contagem"]["esperando"] for c in visao),
+             "rodando": sum(c["contagem"]["ocupadas"] for c in visao),
+             "concluidos": 0, "erros": 0,
+             "workers": sum(c["contagem"]["total"] for c in visao),
+             "dados": {"descricao": "Automações esperando sessão (pendentes) e sessões reservadas (rodando)",
+                       "livres": sum(c["contagem"]["livres"] for c in visao)}}]
 
 
 def montar_logs() -> list[dict]:
@@ -282,20 +173,13 @@ def montar_logs() -> list[dict]:
 
 # ── Ciclos ────────────────────────────────────────────────────────────────────
 
-# Os dados são MONTADOS no event loop (a fila de jobs e as execuções do RPA são mexidas por ele)
-# e só o HTTP vai para uma thread.
+# Os dados são MONTADOS no event loop (as reservas são mexidas por ele) e só o HTTP vai para uma thread.
 
-def _enviar_rapido(lote: list[dict], novos: list[tuple[dict, str]]):
+def _enviar_rapido(lote: list[dict]):
     if lote:
         ultimo = lote[-1]["seq"]
         if _post("logs", {"logs": [{k: v for k, v in item.items() if k != "seq"} for item in lote]}):
             _estado["ultimo_log"] = ultimo
-    if novos and _post("jobs", {"jobs": [j for j, _ in novos]}):
-        for j, assinatura in novos:
-            _estado["jobs_enviados"][j["id"]] = assinatura
-        if len(_estado["jobs_enviados"]) > 2000:
-            for chave in list(_estado["jobs_enviados"])[:1000]:
-                _estado["jobs_enviados"].pop(chave, None)
 
 
 def _enviar_completo(heartbeat: dict, filas: list[dict], problemas: dict):
@@ -305,8 +189,8 @@ def _enviar_completo(heartbeat: dict, filas: list[dict], problemas: dict):
 
 
 async def ciclo_rapido():
-    """Logs e jobs (a cada TICK_S)."""
-    await asyncio.to_thread(_enviar_rapido, montar_logs(), montar_jobs())
+    """Logs (a cada TICK_S)."""
+    await asyncio.to_thread(_enviar_rapido, montar_logs())
 
 
 async def ciclo_completo():
@@ -349,10 +233,10 @@ async def encerrar():
     if not ativo():
         return
 
-    lote, novos, heartbeat = montar_logs(), montar_jobs(), montar_heartbeat(status_override="parando")
+    lote, heartbeat = montar_logs(), montar_heartbeat(status_override="parando")
 
     def final():
-        _enviar_rapido(lote, novos)
+        _enviar_rapido(lote)
         _post("heartbeat", heartbeat)
 
     try:

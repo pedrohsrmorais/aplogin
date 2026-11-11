@@ -6,7 +6,6 @@ credenciais fechada para a web e bloqueio por tentativas erradas.
 """
 
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -55,18 +54,15 @@ def test_entrar_e_usar_a_api(client):
     assert client.get("/web/eu").json()["nome"] == "Pedro Morais"
     assert client.get("/api/sessions").status_code == 200                     # leitura só com o cookie
     # mudança sem o header X-Web: recusada (CSRF)
-    assert client.post("/api/cnpj/jobs", json={"cnpjs": ["11111111000111"]}).status_code == 403
-    r = client.post("/api/cnpj/jobs", json={"cnpjs": ["11111111000111"], "cliente": "Pedro (web)"},
-                    headers={"X-Web": "1"})
-    assert r.status_code == 202
-    job = r.json()["criados"][0]["id"]
-    for _ in range(240):                     # espera o job terminar (não deixa nada rodando no desligamento)
-        if client.get(f"/api/cnpj/jobs/{job}").json()["job"]["status"] in ("ok", "erro"):
-            break
-        time.sleep(0.25)
-    # cookies das sessões: só o app (x-api-secret), nunca pela web
-    assert client.get("/api/sessions/1/credenciais").status_code == 401
-    assert client.get("/api/sessions/1/credenciais", headers={"x-api-secret": "teste"}).status_code in (200, 409)
+    assert client.post("/api/sessions/1/1/liberar").status_code == 403
+    r = client.post("/api/sessions/1/1/liberar", headers={"X-Web": "1"})
+    assert r.status_code == 409                                                 # não está ocupada
+    assert client.get("/api/reservas").status_code == 200                        # ver a fila: pode
+    # cookies das sessões: só o app/automações (x-api-secret), nunca pela web
+    assert client.get("/api/sessions/1/1/credenciais").status_code == 401
+    assert client.post("/api/reservas", json={"certificado": "1", "cliente": "web"},
+                       headers={"X-Web": "1"}).status_code == 401
+    assert client.get("/api/sessions/1/1/credenciais", headers={"x-api-secret": "teste"}).status_code in (200, 409)
 
 
 def test_cookie_adulterado(client):

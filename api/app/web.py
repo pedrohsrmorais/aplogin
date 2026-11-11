@@ -1,7 +1,7 @@
 """
 web.py
 ======
-Interface web (a mesma operação do app desktop, pelo navegador): http://<IP da VM>:<porta>/
+Interface web (acompanhar e administrar as sessões pelo navegador): http://<IP da VM>:<porta>/
 
 Entrada igual à do app: nome + SECRET_LOGIN (do .env da API). Conferido NO SERVIDOR:
 o navegador nunca recebe o SECRET_LOGIN nem o API_SECRET.
@@ -16,7 +16,8 @@ Proteções:
   - pedidos que mudam algo (POST/PUT/DELETE) exigem também o header X-Web: 1, que outro site
     não consegue mandar (proteção contra CSRF); o cookie é SameSite=Strict
   - 5 secrets errados seguidos no mesmo IP → bloqueado por 5 minutos
-  - rotas que entregam cookies das sessões (credenciais) continuam só para o app (x-api-secret)
+  - rotas que entregam cookies das sessões (reservas e credenciais) continuam só para o app e as
+    automações (x-api-secret)
 """
 
 import base64

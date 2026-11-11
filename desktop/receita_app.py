@@ -1,32 +1,33 @@
 """
 receita_app.py
 ==============
-App do time para as sessões da Receita Federal (página "Minhas Autorizações de Acesso").
+App do time para as sessões da Receita Federal: o gerenciador de sessões do aplogin.
+
+Cada certificado tem VÁRIAS sessões na API (padrão 5). As automações reservam uma sessão livre
+pela API, usam e devolvem. Este app é onde o operador cria e acompanha essas sessões.
 
 O que faz:
-  - Mostra os 9 certificados e se a sessão de cada um está ATIVA na API
-    (botão "Verificar" pede para a API abrir a página agora e conferir).
+  - PÁGINA SESSÕES: todos os certificados, cada um com as suas sessões (1..N) e o status de cada
+    uma: livre, ocupada (com qual automação), inativa ou sem login.
   - LOGAR: abre um Chrome limpo na página de autorizações; você faz o login gov.br com o
     certificado e, com a página "Minhas Autorizações" aberta, clica em "Capturar sessão"
-    (só ativo durante um login). O app envia cookies + storage para a API, que testa a
-    sessão. "Logar inativos" faz isso em sequência para todos que não estão ativos.
-  - USAR SESSÃO: abre um Chrome já logado com a sessão salva na API, direto na página de
-    autorizações, para ver os CNPJs na mão (um Chrome por certificado).
-  - ABA CNPJs: espelho de todos os CNPJs/CPFs das abas "Recebidas" de todos os certificados
-    (+ os procurados e não encontrados), com busca por CNPJ ou nome. Atualiza a cada leitura.
-  - ABA PROCURAR: cola vários CNPJs (ou importa .txt/.csv); cada um vira um job na fila da API
-    (assíncrono) e o resultado aparece conforme fica pronto. "Forçar" relê os certificados.
-  - ABA FILA: a fila de buscas da API em tempo real.
+    (só ativo durante um login). O app envia cookies + storage para a API, que testa a sessão.
+    "Logar pendentes" faz isso em sequência: sessão 1 do certificado 1, sessão 2 do certificado 1...
+    depois todas as do certificado 2, e assim por diante (só as inativas ou sem login).
+  - VERIFICAR: pede para a API abrir a página com a sessão agora e conferir se está ativa.
+  - USAR SESSÃO: reserva a sessão na API (fica "ocupada" por você) e abre um Chrome já logado.
+    Quando você fecha esse Chrome, o app devolve a sessão.
+  - PÁGINA RESERVAS: as sessões em uso pelas automações e quem está esperando na fila.
+    "Liberar" tira a reserva de uma automação travada.
 
 Configuração (formato .env), da menor para a maior prioridade:
     1. padrão:  API_URL=http://192.168.1.100:3068
     2. embutida no .exe: o desktop/.env usado no build (build_exe.bat)
     3. arquivo .env na mesma pasta do .exe (ou do .py)
     4. variáveis de ambiente API_URL / API_SECRET
-Sem API_SECRET em nenhum lugar, o app pede na primeira vez e grava no .env ao lado do .exe.
 
 Rodar:   python receita_app.py          (pip install -r requirements.txt)
-Gerar:   build_exe.bat                  (Windows → entrega\receita_app.exe)
+Gerar:   build_exe.bat                  (Windows → entrega\\receita_app.exe)
 """
 
 import hashlib
@@ -40,17 +41,14 @@ import subprocess
 import sys
 import threading
 import time
-import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 from urllib.parse import urlparse
 
 import customtkinter as ctk
 import requests
 import websocket
-
-from rpa_proc_ui import PaginaRpaProc
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
@@ -120,14 +118,16 @@ URL_AUTORIZACOES = "https://servicos.receitafederal.gov.br/servico/autorizacoes/
 HOST_RECEITA     = "servicos.receitafederal.gov.br"
 DOMINIO_COOKIES  = "gov.br"        # só cookies de *.gov.br vão para a API
 PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga com outro Chrome de debug)
-PORTA_USAR_BASE  = 9340            # Chrome do "Usar sessão": 9340 + id do certificado
+PORTA_USAR_BASE  = 9400            # Chrome do "Usar sessão": 9400 + certificado × 50 + sessão
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
-ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA = "Sessões", "CNPJs", "Procurar", "Fila"
-ABA_RPA = "RPA Proc"
-INTERVALO_FILA_MS = 2000           # atualização da fila / das buscas em andamento
-CLIENTE          = f"{os.getenv('USERNAME') or os.getenv('USER') or '?'}@{platform.node()}"
+ABA_SESSOES, ABA_RESERVAS = "Sessões", "Reservas"
+PAGINAS          = [ABA_SESSOES, ABA_RESERVAS]
+INTERVALO_MS     = 5000            # atualização automática da página aberta
+RENOVAR_USO_S    = 10 * 60         # o "Usar sessão" renova a própria reserva a cada 10 min
+DURACAO_USO_S    = 30 * 60
 ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
 RE_CNPJ          = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
+RECURSOS_NECESSARIOS = {"multi_sessoes", "reservas"}
 
 CHROME_PATHS = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -141,9 +141,16 @@ CHROME_PATHS = [
 
 COR_ATIVA   = "#2e9e5b"
 COR_INATIVA = "#c0392b"
+COR_OCUPADA = "#1a6aad"
+COR_AVISO   = "#d68910"
 COR_NEUTRA  = "gray50"
 COR_LOGAR   = "#1a6aad"
 COR_DESATIVADO = ("gray70", "gray30")
+COR_PADRAO  = ("#3a7ebf", "#1f538d")       # azul padrão dos botões do customtkinter
+
+ROTULO_STATUS = {"active": ("Livre", COR_ATIVA), "busy": ("Ocupada", COR_OCUPADA),
+                 "inactive": ("Inativa", COR_INATIVA), "sem_login": ("Sem login", COR_NEUTRA),
+                 "verificando": ("Verificando…", COR_AVISO)}
 
 
 def so_digitos(v) -> str:
@@ -155,7 +162,7 @@ def so_digitos(v) -> str:
 class Api:
     def __init__(self, url: str, secret: str):
         self.url, self.secret = url, secret
-        self.cliente = CLIENTE
+        self.cliente = f"{os.getenv('USERNAME') or os.getenv('USER') or '?'} ({platform.node()})"
 
     def _req(self, metodo: str, caminho: str, timeout: float = 30, **kw) -> dict:
         try:
@@ -178,59 +185,47 @@ class Api:
             raise RuntimeError(erro)
         return corpo
 
-    def baixar(self, caminho: str, timeout: float = 30) -> bytes:
-        """Arquivo cru da API (ex.: print de erro do RPA Proc)."""
-        try:
-            r = requests.get(f"{self.url}/api{caminho}", timeout=timeout, headers={"x-api-secret": self.secret})
-        except requests.RequestException as e:
-            raise RuntimeError(f"sem conexão com a API em {self.url}: {e}") from None
-        if r.status_code >= 400:
-            raise RuntimeError(f"HTTP {r.status_code} ao baixar {caminho}")
-        return r.content
-
-    def sessions(self) -> list[dict]:
-        return self._req("GET", "/sessions", timeout=10)["sessions"]
-
-    def verificar(self, session_id: int) -> dict:
-        return self._req("POST", f"/sessions/{session_id}/status", timeout=180)
-
-    def verificar_todas(self) -> list[dict]:
-        return self._req("POST", "/sessions/status", timeout=600)["sessions"]
-
-    def enviar_login(self, session_id: int, dados: dict) -> dict:
-        return self._req("POST", f"/sessions/{session_id}/cookies", json=dados, timeout=180)
-
-    def credenciais(self, session_id: int) -> dict:
-        return self._req("GET", f"/sessions/{session_id}/credenciais", timeout=15)
-
-    def criar_jobs(self, documentos: list[str], forcar: bool) -> dict:
-        return self._req("POST", "/cnpj/jobs", json={"cnpjs": documentos, "forcar": forcar, "cliente": self.cliente},
-                         timeout=60)
-
-    def jobs(self, ids: list[str] | None = None, limite: int = 500) -> dict:
-        params = {"ids": ",".join(ids)} if ids else {"limite": limite}
-        return self._req("GET", "/cnpj/jobs", params=params, timeout=15)
-
-    def criar_leituras(self, session_ids: list[int]) -> dict:
-        return self._req("POST", "/leituras", json={"sessoes": [str(i) for i in session_ids],
-                                                     "cliente": self.cliente}, timeout=30)
-
     def health(self) -> dict:
         return self._req("GET", "/health", timeout=8)
 
-    def limpar_jobs(self) -> dict:
-        return self._req("DELETE", "/cnpj/jobs/concluidos", timeout=15)
+    def sessions(self) -> dict:
+        return self._req("GET", "/sessions", timeout=15)
 
-    def espelho(self) -> list[dict]:
-        return self._req("GET", "/cnpjs", timeout=60)["cnpjs"]
+    def verificar(self, cert_id: int, n: int) -> dict:
+        return self._req("POST", f"/sessions/{cert_id}/{n}/status", timeout=180)
+
+    def verificar_certificado(self, cert_id: int) -> dict:
+        return self._req("POST", f"/sessions/{cert_id}/status", timeout=600)
+
+    def verificar_todas(self) -> dict:
+        return self._req("POST", "/sessions/status", timeout=1800)
+
+    def enviar_login(self, cert_id: int, n: int, dados: dict) -> dict:
+        return self._req("POST", f"/sessions/{cert_id}/{n}/cookies", json=dados, timeout=180)
+
+    def liberar(self, cert_id: int, n: int) -> dict:
+        return self._req("POST", f"/sessions/{cert_id}/{n}/liberar", timeout=15)
+
+    def reservas(self) -> dict:
+        return self._req("GET", "/reservas", timeout=15)
+
+    def reservar(self, cert_id: int, n: int, duracao_s: int) -> dict:
+        return self._req("POST", "/reservas", timeout=30, json={
+            "certificado": str(cert_id), "sessao": n, "cliente": self.cliente, "duracao_s": duracao_s})
+
+    def renovar(self, token: str, duracao_s: int) -> dict:
+        return self._req("POST", f"/reservas/{token}/renovar", json={"duracao_s": duracao_s}, timeout=15)
+
+    def concluir(self, token: str) -> dict:
+        return self._req("POST", f"/reservas/{token}/concluir", json={}, timeout=15)
 
 
 api = Api(CONFIG["api_url"], CONFIG["api_secret"])
 
 
 # ── Chrome local ──────────────────────────────────────────────────────────────
-#   ChromeLogin   porta 9333          o operador faz o login e clica em "Capturar sessão"
-#   ChromeSessao  porta 9340 + id     "Usar sessão": abre a página já logada com a sessão da API
+#   ChromeLogin   porta 9333                  o operador faz o login e clica em "Capturar sessão"
+#   ChromeSessao  porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
 
 def encontrar_chrome() -> str:
     for caminho in CHROME_PATHS:
@@ -342,11 +337,11 @@ class ChromeLocal:
 
 
 class ChromeLogin(ChromeLocal):
-    """Chrome do login: o operador loga e clica em "Capturar sessão"."""
+    """Chrome do login: o operador loga e clica em "Capturar sessão". Perfil limpo a cada login:
+    cada sessão é um login independente."""
 
-    def __init__(self, session_id: int):
-        super().__init__(PORTA_CDP, PERFIS_DIR / f"session_{session_id}", URL_AUTORIZACOES)
-        self.session_id = session_id
+    def __init__(self, cert_id: int, n: int):
+        super().__init__(PORTA_CDP, PERFIS_DIR / f"login_{cert_id}_{n}", URL_AUTORIZACOES)
 
     def na_pagina_autorizacoes(self) -> bool:
         aba = self.aba_receita()
@@ -401,10 +396,10 @@ def _script_storage(origin: str, local: dict, sessao: dict) -> str:
 
 
 class ChromeSessao(ChromeLocal):
-    """ "Usar sessão": Chrome separado (um por certificado) já logado com a sessão salva na API."""
+    """ "Usar sessão": Chrome separado (um por sessão) já logado com a sessão reservada na API."""
 
-    def __init__(self, session_id: int, user_agent: str | None):
-        super().__init__(PORTA_USAR_BASE + session_id, PERFIS_DIR / f"usar_{session_id}", "about:blank",
+    def __init__(self, cert_id: int, n: int, user_agent: str | None):
+        super().__init__(PORTA_USAR_BASE + cert_id * 50 + n, PERFIS_DIR / f"usar_{cert_id}_{n}", "about:blank",
                          user_agent=user_agent)
         self.aviso = None
 
@@ -432,7 +427,7 @@ class ChromeSessao(ChromeLocal):
                 s.chamar("Page.enable")   # sem isto o Chrome aceita o script mas não o executa
                 s.chamar("Page.addScriptToEvaluateOnNewDocument", {"source": _script_storage(
                     cred["origin"], cred.get("local_storage") or {}, cred.get("session_storage") or {})})
-            s.chamar("Page.navigate", {"url": cred.get("url") or URL_AUTORIZACOES})
+            s.chamar("Page.navigate", {"url": cred.get("url_verificacao") or URL_AUTORIZACOES})
             # Mantém a conexão até a página montar (o script de storage vale enquanto ela existir)
             url = ""
             for _ in range(30):
@@ -467,67 +462,42 @@ def formatar_data(iso: str | None) -> str:
 
 def formatar_hora(iso: str | None) -> str:
     texto = formatar_data(iso)
-    return texto.split(" ")[-1] if texto != "—" else ""
+    return texto.split(" ")[-1] if texto != "—" else "—"
 
 
-def _norm(t) -> str:
-    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
-    return " ".join(t.lower().split())
+def duracao_desde(iso: str | None) -> str:
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    s = max(0, int((datetime.now(tz=timezone.utc) - dt).total_seconds()))
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
 
 
-RE_DOCUMENTO = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}|\d{3}\.?\d{3}\.?\d{3}-?\d{2}")
+def texto_contagem(k: dict) -> str:
+    partes = [f"{k['livres']} livre(s)", f"{k['ocupadas']} ocupada(s)"]
+    if k.get("verificando"):
+        partes.append(f"{k['verificando']} verificando")
+    if k.get("inativas"):
+        partes.append(f"{k['inativas']} inativa(s)")
+    if k.get("sem_login"):
+        partes.append(f"{k['sem_login']} sem login")
+    if k.get("esperando"):
+        partes.append(f"{k['esperando']} esperando")
+    return " · ".join(partes)
 
 
-def extrair_documentos(texto: str) -> list[str]:
-    """CNPJs/CPFs (com ou sem pontuação) de um texto qualquer, sem repetir, na ordem."""
-    vistos, docs = set(), []
-    for m in RE_DOCUMENTO.findall(texto or ""):
-        d = so_digitos(m)
-        if len(d) in (11, 14) and d not in vistos:
-            vistos.add(d)
-            docs.append(d)
-    return docs
+def status_exibido(s: dict) -> str:
+    return "verificando" if s.get("verificando") and s["status"] == "active" else s["status"]
 
 
-def filtrar_espelho(linhas: list[dict], q: str) -> list[dict]:
-    """Mesmo filtro da API (GET /api/cnpjs?q=): dígitos → CNPJ; texto → empresa ou certificado."""
-    q = (q or "").strip()
-    if not q:
-        return linhas
-    digitos, texto = so_digitos(q), _norm(q)
-    if len(digitos) >= 3 and len(digitos) >= len(q.replace(" ", "")) * 0.6:
-        return [e for e in linhas if digitos in e["digitos"]]
-    return [e for e in linhas if texto in _norm(e.get("nome")) or
-            any(texto in _norm(x["empresa"]) or texto in _norm(x["certificado"]["nome"]) for x in e["certificados"])]
-
-
-def rotulo_job(j: dict) -> tuple[str, str]:
-    """(texto do status, tag de cor) de um job da fila."""
-    if j["status"] == "fila":
-        return f"Na fila (#{j.get('posicao') or '?'})", "neutro"
-    if j["status"] == "rodando":
-        verbo = "Lendo" if j.get("tipo") == "leitura" else "Buscando"
-        return f"{verbo}… {j.get('etapa') or ''}".strip(), "rodando"
-    if j["status"] == "erro":
-        return "Erro", "ruim"
-    r = j.get("resultado") or {}
-    if j.get("tipo") == "leitura":
-        if r.get("ativa"):
-            return f"✓ {r.get('total_recebidas', 0)} CNPJs lidos", "ok"
-        return "✗ " + ("Sem login" if r.get("status_sessao") == "sem_login" else "Sessão inativa"), "ruim"
-    if r.get("encontrado"):
-        return "✓ Encontrado" + ("" if r.get("completo") else " (parcial)"), "ok"
-    return "✗ Não encontrado" + ("" if r.get("completo") else " (parcial)"), "ruim"
-
-
-ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa", COR_INATIVA),
-                 "sem_login": ("○ Sem login", COR_NEUTRA)}
-
-
-# ── Interface ─────────────────────────────────────────────────────────────────
-
-PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA, ABA_RPA]
-RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc", "logs"}
+def pendente(s: dict) -> bool:
+    """Sessão que precisa de login: inativa ou sem login (as livres e ocupadas ficam)."""
+    return s["status"] in ("inactive", "sem_login")
 
 
 def saudacao(nome: str) -> str:
@@ -542,6 +512,8 @@ def centralizar(janela, pai, largura: int, altura: int):
     y = pai.winfo_rooty() + max(0, (pai.winfo_height() - altura) // 3)
     janela.geometry(f"{largura}x{altura}+{x}+{y}")
 
+
+# ── Diálogos ──────────────────────────────────────────────────────────────────
 
 class DialogEntrar(ctk.CTkToplevel):
     """Entrada do app: nome + SECRET_LOGIN. Pedido toda vez que o app abre."""
@@ -585,83 +557,141 @@ class DialogEntrar(ctk.CTkToplevel):
         self.destroy()
 
 
-class DialogLeitura(ctk.CTkToplevel):
-    """'Buscar todos os CNPJs': escolhe os certificados cuja aba Recebidas será lida inteira."""
+# ── Cartão de uma sessão ──────────────────────────────────────────────────────
 
-    def __init__(self, pai, sessions: list[dict]):
-        super().__init__(pai)
-        self.title("Buscar todos os CNPJs")
-        centralizar(self, pai, 460, 520)
-        self.transient(pai)
-        self.resultado = None
-        ctk.CTkLabel(self, text="Buscar todos os CNPJs", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(16, 2))
-        ctk.CTkLabel(self, wraplength=410, justify="left", text_color="gray60", text=(
-            "A API entra em cada certificado marcado e lê a aba Recebidas inteira (todos os CNPJs/CPFs, "
-            "validade e situação). O resultado vai para a aba CNPJs. Cada certificado vira um job na Fila.")).pack(padx=20)
-        self._todas = ctk.CTkCheckBox(self, text="Buscar de todas as sessões", command=self._ao_marcar_todas,
-                                      font=ctk.CTkFont(weight="bold"))
-        self._todas.pack(anchor="w", padx=24, pady=(14, 6))
-        lista = ctk.CTkScrollableFrame(self, height=250)
-        lista.pack(fill="both", expand=True, padx=20)
-        self._caixas = []
-        for s in sessions:
-            cert = s["certificado"]
-            tem_login = s["status"] != "sem_login"
-            rotulo = f"{cert['id']}. {cert['nome']}  —  " + (
-                "ativa" if s["ativa"] else "inativa" if tem_login else "sem login")
-            caixa = ctk.CTkCheckBox(lista, text=rotulo)
-            caixa.pack(anchor="w", pady=3)
-            self._caixas.append((cert, caixa, tem_login))
-        self._erro = ctk.CTkLabel(self, text="", text_color=COR_INATIVA)
-        self._erro.pack()
+class CartaoSessao(ctk.CTkFrame):
+    """Uma sessão de um certificado: status, detalhes e os botões Logar / Verificar / Usar."""
+
+    def __init__(self, pai, app, cert: dict, n: int):
+        super().__init__(pai, border_width=1, border_color=("gray75", "gray30"), corner_radius=8)
+        self.app, self.cert, self.n = app, cert, n
+        self.dados = None
+        topo = ctk.CTkFrame(self, fg_color="transparent")
+        topo.pack(fill="x", padx=8, pady=(6, 0))
+        ctk.CTkLabel(topo, text=f"Sessão {n}", font=ctk.CTkFont(weight="bold")).pack(side="left")
+        self._status = ctk.CTkLabel(topo, text="—", font=ctk.CTkFont(weight="bold"))
+        self._status.pack(side="right")
+        self._info = ctk.CTkLabel(self, text="", justify="left", anchor="w", text_color="gray55",
+                                  font=ctk.CTkFont(size=11), wraplength=180)
+        self._info.pack(fill="x", padx=8)
         botoes = ctk.CTkFrame(self, fg_color="transparent")
-        botoes.pack(pady=(4, 14))
-        ctk.CTkButton(botoes, text="Buscar", width=150, fg_color=COR_ATIVA, hover_color="#24804a",
-                      command=self._ok).pack(side="left", padx=6)
-        ctk.CTkButton(botoes, text="Cancelar", width=110, fg_color="gray40", hover_color="gray30",
-                      command=self.destroy).pack(side="left", padx=6)
-        self._todas.select()
-        self._ao_marcar_todas()
-        self.after(100, self.grab_set)
+        botoes.pack(fill="x", padx=6, pady=(2, 7))
+        fonte = ctk.CTkFont(size=11)
+        self._b_logar = ctk.CTkButton(botoes, text="Logar", width=56, height=24, font=fonte, fg_color=COR_LOGAR,
+                                      command=lambda: app.logar(cert, n))
+        self._b_logar.pack(side="left", padx=2)
+        self._b_verificar = ctk.CTkButton(botoes, text="Verificar", width=62, height=24, font=fonte,
+                                          command=lambda: app.verificar(cert, n))
+        self._b_verificar.pack(side="left", padx=2)
+        self._b_usar = ctk.CTkButton(botoes, text="Usar", width=56, height=24, font=fonte,
+                                     command=self._acao_usar)
+        self._b_usar.pack(side="left", padx=2)
 
-    def _ao_marcar_todas(self):
-        todas = bool(self._todas.get())
-        for _cert, caixa, tem_login in self._caixas:
-            if todas:
-                caixa.select() if tem_login else caixa.deselect()
-                caixa.configure(state="disabled")
-            else:
-                caixa.configure(state="normal" if tem_login else "disabled")
+    def _acao_usar(self):
+        s = self.dados or {}
+        if self.app.minha_reserva(self.cert["id"], self.n):
+            self.app.devolver(self.cert["id"], self.n)
+        elif s.get("status") == "busy":
+            self.app.liberar(self.cert, self.n, (s.get("reserva") or {}).get("cliente"))
+        else:
+            self.app.usar_sessao(self.cert, self.n)
 
-    def _ok(self):
-        ids = [cert["id"] for cert, caixa, _ in self._caixas if caixa.get()]
-        if not ids:
-            self._erro.configure(text="Marque pelo menos um certificado com login.")
-            return
-        self.resultado = ids
-        self.destroy()
+    def atualizar(self, s: dict):
+        self.dados = s
+        st = status_exibido(s)
+        rotulo, cor = ROTULO_STATUS.get(st, (st, COR_NEUTRA))
+        minha = self.app.minha_reserva(self.cert["id"], self.n)
+        if st == "busy" and minha:
+            rotulo = "Com você"
+        self._status.configure(text=rotulo, text_color=cor)
+        self.configure(border_color=cor if st in ("active", "busy", "inactive") else ("gray75", "gray30"))
+        if st == "busy":
+            r = s.get("reserva") or {}
+            info = f"por {r.get('cliente')}\ndesde {formatar_hora(r.get('inicio'))} · vence {formatar_hora(r.get('expira_em'))}"
+        elif st == "sem_login":
+            info = "nenhum login ainda\n"
+        else:
+            info = (f"login {formatar_data(s.get('logged_in_at'))}\n"
+                    f"verificada {formatar_data(s.get('last_check_at'))}")
+            if st == "inactive" and s.get("motivo"):
+                info += f"\n{s['motivo'][:70]}"
+        self._info.configure(text=info, text_color=COR_INATIVA if st == "inactive" else "gray55")
+
+        ocupada = st == "busy"
+        self._b_logar.configure(state="disabled" if ocupada else "normal",
+                                fg_color=COR_DESATIVADO if ocupada else (COR_LOGAR if pendente(s) else "gray40"))
+        pode_verificar = st in ("active", "inactive")
+        self._b_verificar.configure(state="normal" if pode_verificar else "disabled",
+                                    fg_color=COR_PADRAO if pode_verificar else COR_DESATIVADO)
+        if minha:
+            self._b_usar.configure(text="Devolver", state="normal", fg_color=COR_AVISO, hover_color="#a8650a")
+        elif ocupada:
+            self._b_usar.configure(text="Liberar", state="normal", fg_color=COR_INATIVA, hover_color="#922b21")
+        else:
+            livre = bool(s.get("livre"))
+            self._b_usar.configure(text="Usar", state="normal" if livre else "disabled",
+                                   fg_color=COR_ATIVA if livre else COR_DESATIVADO, hover_color="#24804a")
 
 
-class App(PaginaRpaProc, ctk.CTk):
+class BlocoCertificado(ctk.CTkFrame):
+    """Um certificado: cabeçalho com a contagem e os botões, e os cartões das sessões."""
+
+    COLUNAS = 5
+
+    def __init__(self, pai, app, cert: dict, numeros: list[int]):
+        super().__init__(pai, corner_radius=10)
+        self.cert = cert
+        topo = ctk.CTkFrame(self, fg_color="transparent")
+        topo.pack(fill="x", padx=12, pady=(8, 4))
+        ctk.CTkLabel(topo, text=f"{cert['id']}. {cert['nome']}", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
+        ctk.CTkLabel(topo, text=f"  {cert['razao_social']} · {cert['cnpj']}", text_color="gray60",
+                     font=ctk.CTkFont(size=11)).pack(side="left")
+        ctk.CTkButton(topo, text="Verificar certificado", width=140, height=26,
+                      command=lambda: app.verificar_certificado(cert)).pack(side="right")
+        ctk.CTkButton(topo, text="Logar pendentes", width=120, height=26, fg_color=COR_LOGAR,
+                      command=lambda: app.logar_pendentes(cert)).pack(side="right", padx=6)
+        self._contagem = ctk.CTkLabel(topo, text="", font=ctk.CTkFont(size=12))
+        self._contagem.pack(side="right", padx=10)
+        grade = ctk.CTkFrame(self, fg_color="transparent")
+        grade.pack(fill="x", padx=8, pady=(0, 8))
+        self.cartoes = {}
+        for i, n in enumerate(numeros):
+            cartao = CartaoSessao(grade, app, cert, n)
+            cartao.grid(row=i // self.COLUNAS, column=i % self.COLUNAS, padx=4, pady=4, sticky="nsew")
+            self.cartoes[n] = cartao
+        for c in range(min(self.COLUNAS, len(numeros))):
+            grade.grid_columnconfigure(c, weight=1, uniform="sessoes")
+
+    def atualizar(self, bloco: dict):
+        k = bloco["contagem"]
+        cor = COR_INATIVA if k["livres"] + k["ocupadas"] + k.get("verificando", 0) == 0 else (
+            COR_AVISO if k["inativas"] + k["sem_login"] else COR_ATIVA)
+        self._contagem.configure(text=texto_contagem(k), text_color=cor)
+        for s in bloco["sessoes"]:
+            if s["sessao"] in self.cartoes:
+                self.cartoes[s["sessao"]].atualizar(s)
+
+
+# ── App ───────────────────────────────────────────────────────────────────────
+
+class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(f"Receita — Sessões e CNPJs  ·  API {CONFIG['api_url']}")
-        self.geometry("1280x780")
-        self.minsize(1000, 600)
+        self.title(f"Receita — Sessões  ·  API {CONFIG['api_url']}")
+        self.geometry("1320x820")
+        self.minsize(1050, 620)
         self._ocupado    = False
         self._login      = None          # ChromeLogin em andamento
-        self._login_cert = None
+        self._login_alvo = None          # (cert, n)
         self._capturando = False
-        self._fila       = []            # certificados esperando login ("Logar inativos")
-        self._sessions   = []
-        self._espelho    = []            # GET /api/cnpjs
-        self._espelho_ts = 0.0
-        self._espelho_sujo = True
-        self._minhas     = {}            # job_id → job pedido por este app (buscas e leituras)
-        self._consultando_fila = False
-        self._filtro_after = None
+        self._fila       = []            # (cert, n) esperando login ("Logar pendentes")
+        self._logados    = set()         # certificados logados na sequência atual (verificados no fim)
+        self._dados      = None          # GET /api/sessions
+        self._blocos     = {}            # id do certificado → BlocoCertificado
+        self._estrutura  = None
+        self._minhas     = {}            # (cert, n) → {"token", "chrome"}: "Usar sessão" deste app
+        self._carregando = False
         self._usuario    = None          # nome de quem entrou (None = app bloqueado)
-        self.api         = api
         self._aba        = ABA_SESSOES
 
         self.grid_columnconfigure(1, weight=1)
@@ -682,7 +712,7 @@ class App(PaginaRpaProc, ctk.CTk):
         lateral.grid_propagate(False)
         ctk.CTkLabel(lateral, text="Receita Federal", font=ctk.CTkFont(size=16, weight="bold")).pack(
             anchor="w", padx=18, pady=(18, 0))
-        ctk.CTkLabel(lateral, text="Sessões e CNPJs", text_color="gray60").pack(anchor="w", padx=18, pady=(0, 14))
+        ctk.CTkLabel(lateral, text="Gerenciador de sessões", text_color="gray60").pack(anchor="w", padx=18, pady=(0, 14))
         self._nav = {}
         for nome in PAGINAS:
             b = ctk.CTkButton(lateral, text=nome, anchor="w", height=38, corner_radius=8,
@@ -702,9 +732,7 @@ class App(PaginaRpaProc, ctk.CTk):
         conteudo.grid_columnconfigure(0, weight=1)
         self._estilo_tabelas()
         self._paginas = {}
-        for nome, montar in ((ABA_SESSOES, self._montar_aba_sessoes), (ABA_CNPJS, self._montar_aba_cnpjs),
-                             (ABA_PROCURAR, self._montar_aba_procurar), (ABA_FILA, self._montar_aba_fila),
-                             (ABA_RPA, self._montar_aba_rpa)):
+        for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas)):
             pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
             pagina.grid(row=0, column=0, sticky="nsew")
             montar(pagina)
@@ -724,9 +752,10 @@ class App(PaginaRpaProc, ctk.CTk):
         self._status = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=1200)
         self._status.grid(row=2, column=0, columnspan=2, sticky="ew", padx=18, pady=(4, 8))
 
+        self.protocol("WM_DELETE_WINDOW", self.ao_fechar)
         self.mostrar(ABA_SESSOES)
-        self.after(INTERVALO_FILA_MS, self._tick_fila)
-        self.after(INTERVALO_FILA_MS, self._rpa_tick)
+        self.after(INTERVALO_MS, self._tick)
+        self.after(RENOVAR_USO_S * 1000, self._renovar_minhas)
         self.after(400, self.entrar)
 
     # ── Entrada (secret de login) ────────────────────────────────────────────
@@ -745,7 +774,7 @@ class App(PaginaRpaProc, ctk.CTk):
                 self.status("App bloqueado: clique em 'Secret' e entre com seu nome e o secret.")
             return
         self._usuario = dialogo.resultado
-        api.cliente = f"{self._usuario} ({platform.node()})"
+        api.cliente = f"{self._usuario} (app, {platform.node()})"
         try:
             salvar_env_local("ULTIMO_USUARIO", self._usuario)
         except OSError:
@@ -755,26 +784,27 @@ class App(PaginaRpaProc, ctk.CTk):
         self.mostrar(self._aba)
         if anterior is None:
             self._conferir_api()
-            self.carregar()
 
     def _conferir_api(self):
-        """Avisa se a API da VM está desatualizada (sem a fila/leituras deste app)."""
+        """Avisa se a API da VM está desatualizada (sem várias sessões / reservas)."""
         def fim(res, erro):
             if erro:
                 self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✗ fora do ar", text_color=COR_INATIVA)
                 return
             faltando = RECURSOS_NECESSARIOS - set(res.get("recursos") or [])
             if faltando:
-                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color="#d68910")
+                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color=COR_AVISO)
                 messagebox.showwarning("API desatualizada", (
                     f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
-                    "Na VM, na pasta do projeto, rode:\n    git pull origin Receita\n    docker compose up -d --build"))
+                    "Na VM, na pasta do projeto, rode:\n"
+                    "    git pull origin portal-receitas-multi-sessions\n    docker compose up -d --build"))
             else:
-                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}",
-                                         text_color=COR_ATIVA)
+                self._api_info.configure(
+                    text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}\n"
+                         f"{res.get('sessoes_por_certificado')} sessões por certificado", text_color=COR_ATIVA)
         self.em_thread(api.health, fim)
 
-    # ── Navegação (painel lateral) ───────────────────────────────────────────
+    # ── Navegação ─────────────────────────────────────────────────────────────
 
     def mostrar(self, nome: str):
         self._aba = nome
@@ -785,23 +815,28 @@ class App(PaginaRpaProc, ctk.CTk):
         if self.bloqueado:
             self._bloqueio.tkraise()
             return
-        if nome == ABA_CNPJS and (self._espelho_sujo or time.time() - self._espelho_ts > 60):
-            self.carregar_espelho()
-        elif nome == ABA_RPA:
-            self._rpa_ao_entrar()
-        elif nome in (ABA_FILA, ABA_PROCURAR):
-            self._tick_fila(agendar=False)
+        self.carregar()
 
-    # ── Abas: montagem ────────────────────────────────────────────────────────
+    def _tick(self):
+        """Atualiza a página aberta de tempos em tempos (sem atrapalhar uma operação em andamento)."""
+        try:
+            if not self.bloqueado and not self._ocupado:
+                self.carregar(silencioso=True)
+        finally:
+            self.after(INTERVALO_MS, self._tick)
 
-    def _montar_aba_sessoes(self, aba):
+    # ── Montagem ──────────────────────────────────────────────────────────────
+
+    def _montar_sessoes(self, aba):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(barra, text="Sessões", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
-        ctk.CTkButton(barra, text="Logar inativos", width=120, fg_color=COR_LOGAR,
-                      command=self.logar_inativos).pack(side="left")
+        ctk.CTkButton(barra, text="Logar pendentes", width=130, fg_color=COR_LOGAR,
+                      command=lambda: self.logar_pendentes(None)).pack(side="left")
         ctk.CTkButton(barra, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="left", padx=6)
         ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="left")
+        self._totais = ctk.CTkLabel(barra, text="", text_color="gray60")
+        self._totais.pack(side="left", padx=16)
 
         # Login em andamento: Capturar sessão / Cancelar (ativos só durante um login)
         login = ctk.CTkFrame(aba)
@@ -818,72 +853,27 @@ class App(PaginaRpaProc, ctk.CTk):
         self._lista = ctk.CTkScrollableFrame(aba)
         self._lista.pack(fill="both", expand=True)
 
-    def _montar_aba_cnpjs(self, aba):
-        titulo = ctk.CTkFrame(aba, fg_color="transparent")
-        titulo.pack(fill="x", pady=(0, 6))
-        ctk.CTkLabel(titulo, text="CNPJs", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
-        ctk.CTkButton(titulo, text="Buscar todos os CNPJs...", width=190, fg_color=COR_ATIVA, hover_color="#24804a",
-                      command=self.buscar_todos).pack(side="right")
+    def _montar_reservas(self, aba):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
-        self._busca = ctk.CTkEntry(barra, width=360,
-                                   placeholder_text="Buscar por CNPJ/CPF ou nome (empresa ou certificado)")
-        self._busca.pack(side="left")
-        self._busca.bind("<KeyRelease>", lambda _e: self._agendar_filtro())
-        ctk.CTkButton(barra, text="↻ Atualizar", width=100,
-                      command=lambda: self.carregar_espelho(forcar=True)).pack(side="left", padx=6)
-        ctk.CTkButton(barra, text="Procurar de novo (forçado) os selecionados", width=280, fg_color=COR_LOGAR,
-                      command=self.reprocurar_selecionados).pack(side="right")
-        self._espelho_info = ctk.CTkLabel(aba, text="", anchor="w", text_color="gray60")
-        self._espelho_info.pack(fill="x")
-        self._tab_cnpjs = self._tabela(aba, [
-            ("documento", "CNPJ / CPF", 150), ("empresa", "Empresa", 330), ("certificado", "Certificado", 170),
-            ("validade", "Validade", 90), ("situacao", "Situação", 90), ("lido", "Lido do certificado", 150),
-            ("consultado", "Última busca", 130)])
-
-    def _montar_aba_procurar(self, aba):
-        ctk.CTkLabel(aba, text="Procurar CNPJs", anchor="w", font=ctk.CTkFont(size=20, weight="bold")).pack(fill="x")
-        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text=(
-            "Cole um ou mais CNPJs/CPFs (um por linha, ou separados por vírgula/espaço) ou importe um arquivo. "
-            "Cada um vira um job na fila; o resultado aparece aqui embaixo assim que fica pronto "
-            "e a aba CNPJs é atualizada.")).pack(fill="x")
-        self._texto_busca = ctk.CTkTextbox(aba, height=90)
-        self._texto_busca.pack(fill="x", pady=6)
-        self._texto_busca.bind("<KeyRelease>", lambda _e: self._contar_documentos())
-        barra = ctk.CTkFrame(aba, fg_color="transparent")
-        barra.pack(fill="x")
-        ctk.CTkButton(barra, text="Importar arquivo...", width=140, fg_color="gray40", hover_color="gray30",
-                      command=self.importar_arquivo).pack(side="left")
-        self._forcar = ctk.CTkCheckBox(barra, text="Forçar: ler os certificados de novo agora "
-                                                   "(não usa o que já está na aba CNPJs)")
-        self._forcar.select()
-        self._forcar.pack(side="left", padx=12)
-        ctk.CTkButton(barra, text="Limpar lista", width=100, fg_color="gray40", hover_color="gray30",
-                      command=self.limpar_minhas).pack(side="right")
-        self._btn_enfileirar = ctk.CTkButton(barra, text="Colocar na fila", width=140, fg_color=COR_ATIVA,
-                                             hover_color="#24804a", command=self.enfileirar)
-        self._btn_enfileirar.pack(side="right", padx=6)
-        self._docs_info = ctk.CTkLabel(aba, text="Nenhum documento reconhecido.", anchor="w", text_color="gray60")
-        self._docs_info.pack(fill="x", pady=(4, 0))
-        self._tab_minhas = self._tabela(aba, [
-            ("documento", "CNPJ / CPF", 150), ("status", "Status", 210), ("certificado", "Certificado", 170),
-            ("empresa", "Empresa", 300), ("validade", "Validade", 90), ("situacao", "Situação", 90),
-            ("quando", "Concluído", 110)])
-
-    def _montar_aba_fila(self, aba):
-        barra = ctk.CTkFrame(aba, fg_color="transparent")
-        barra.pack(fill="x", pady=(0, 6))
-        ctk.CTkLabel(barra, text="Fila", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
-        self._fila_info = ctk.CTkLabel(barra, text="Fila: —", anchor="w", font=ctk.CTkFont(weight="bold"))
-        self._fila_info.pack(side="left")
-        ctk.CTkButton(barra, text="Limpar concluídos", width=140, fg_color="gray40", hover_color="gray30",
-                      command=self.limpar_concluidos).pack(side="right")
-        self._tab_fila = self._tabela(aba, [
-            ("pos", "#", 45), ("documento", "CNPJ / CPF ou certificado", 230), ("status", "Status", 210),
-            ("forcado", "Forçado", 70), ("cliente", "Pedido por", 140), ("criado", "Pedido em", 90),
-            ("duracao", "Duração", 70), ("resultado", "Resultado", 420)])
-
-    # ── Tabelas (ttk.Treeview: aguenta milhares de linhas) ───────────────────
+        ctk.CTkLabel(barra, text="Reservas", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
+        self._reservas_info = ctk.CTkLabel(barra, text="—", font=ctk.CTkFont(weight="bold"))
+        self._reservas_info.pack(side="left")
+        ctk.CTkButton(barra, text="Liberar selecionada", width=150, fg_color=COR_INATIVA, hover_color="#922b21",
+                      command=self.liberar_selecionada).pack(side="right")
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right", padx=6)
+        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text_color="gray60", text=(
+            "Sessões em uso pelas automações (e pelo 'Usar sessão'). Quando a automação conclui, a sessão volta a "
+            "ficar livre. 'Liberar' tira a reserva de uma automação travada: a sessão é verificada antes de voltar."
+        )).pack(fill="x")
+        self._tab_reservas = self._tabela(aba, [
+            ("certificado", "Certificado", 200), ("sessao", "Sessão", 70), ("cliente", "Automação", 280),
+            ("inicio", "Desde", 110), ("uso", "Em uso há", 90), ("vence", "Vence", 150)])
+        ctk.CTkLabel(aba, text="Esperando sessão livre", anchor="w",
+                     font=ctk.CTkFont(size=15, weight="bold")).pack(fill="x", pady=(10, 0))
+        self._tab_espera = self._tabela(aba, [
+            ("certificado", "Certificado", 200), ("posicao", "Posição", 70), ("cliente", "Automação", 280),
+            ("desde", "Esperando desde", 160)], altura=6)
 
     def _estilo_tabelas(self):
         escuro = ctk.get_appearance_mode() == "Dark"
@@ -900,18 +890,16 @@ class App(PaginaRpaProc, ctk.CTk):
                          font=("Segoe UI", 10, "bold"))
         estilo.map("Treeview", background=[("selected", "#1f6aa5")], foreground=[("selected", "#ffffff")])
         estilo.map("Treeview.Heading", background=[("active", cabeca)])
-        self._cores_tag = {"ok": "#2e9e5b" if escuro else "#1e7a44", "ruim": "#e05a4a" if escuro else "#b03020",
-                           "neutro": "gray60", "rodando": "#4aa3e0" if escuro else "#1a6aad",
-                           "acao": "#b07cff" if escuro else "#6a2fb0", "simulacao": "#4aa3e0" if escuro else "#1a6aad",
-                           "aviso": "#e6a23c" if escuro else "#a8650a"}
+        self._cores_tag = {"ruim": "#e05a4a" if escuro else "#b03020", "neutro": "gray60"}
 
-    def _tabela(self, pai, colunas: list[tuple]) -> ttk.Treeview:
+    def _tabela(self, pai, colunas: list[tuple], altura: int | None = None) -> ttk.Treeview:
         quadro = ctk.CTkFrame(pai, fg_color="transparent")
-        quadro.pack(fill="both", expand=True, pady=(6, 0))
-        tabela = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", selectmode="extended")
+        quadro.pack(fill="both", expand=altura is None, pady=(6, 0))
+        tabela = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", selectmode="browse",
+                              **({"height": altura} if altura else {}))
         for chave, titulo, largura in colunas:
             tabela.heading(chave, text=titulo, anchor="w")
-            tabela.column(chave, width=largura, minwidth=40, anchor="w", stretch=chave in ("empresa", "resultado", "mensagem", "nome"))
+            tabela.column(chave, width=largura, minwidth=40, anchor="w", stretch=chave == "cliente")
         rolagem = ctk.CTkScrollbar(quadro, command=tabela.yview)
         tabela.configure(yscrollcommand=rolagem.set)
         rolagem.pack(side="right", fill="y")
@@ -941,317 +929,131 @@ class App(PaginaRpaProc, ctk.CTk):
         self._ocupado = True
         return True
 
-    # ── Lista ─────────────────────────────────────────────────────────────────
+    def minha_reserva(self, cert_id: int, n: int) -> bool:
+        return (cert_id, n) in self._minhas
 
-    def carregar(self):
-        if self.bloqueado:
+    def _sessao(self, cert_id: int, n: int) -> dict | None:
+        for b in (self._dados or {}).get("certificados", []):
+            if b["certificado"]["id"] == cert_id:
+                return next((s for s in b["sessoes"] if s["sessao"] == n), None)
+        return None
+
+    # ── Carregar ──────────────────────────────────────────────────────────────
+
+    def carregar(self, silencioso: bool = False):
+        if self.bloqueado or self._carregando:
             return
-        self.status(f"Buscando sessões em {CONFIG['api_url']}...")
-        self.em_thread(api.sessions, self._exibir)
+        self._carregando = True
+        reservas = self._aba == ABA_RESERVAS
+        if not silencioso:
+            self.status(f"Buscando {'reservas' if reservas else 'sessões'} em {CONFIG['api_url']}...")
 
-    def _exibir(self, sessions, erro=None):
-        for w in self._lista.winfo_children():
-            w.destroy()
+        def fim(res, erro):
+            self._carregando = False
+            if reservas:
+                self._exibir_reservas(res, erro)
+                if not erro and not silencioso:
+                    self.status(f"Atualizado {datetime.now():%H:%M:%S}")
+            else:
+                self._exibir(res, erro, silencioso)
+        self.em_thread(api.reservas if reservas else api.sessions, fim)
+
+    def _exibir(self, dados, erro=None, silencioso: bool = False):
         if erro:
-            self.status(f"Erro ao falar com a API: {erro}")
-            ctk.CTkLabel(self._lista, text=f"Não foi possível falar com a API.\n\n{erro}",
-                         text_color=COR_INATIVA, wraplength=820, justify="center").pack(pady=20)
+            msg = f"Erro ao falar com a API: {erro}"
             if "secret" in str(erro).lower():
-                self.status(f"A API recusou o API_SECRET ({erro}). Confira o API_SECRET no .env do app "
-                            f"(é o mesmo do .env da API, diferente do secret de entrada).")
+                msg = (f"A API recusou o API_SECRET ({erro}). Confira o API_SECRET no .env do app "
+                       f"(é o mesmo do .env da API, diferente do secret de entrada).")
+            self.status(msg)
             return
-        self._sessions = sessions
-        ativas = sum(1 for s in sessions if s["ativa"])
-        self.status(f"{ativas}/{len(sessions)} sessões ativas · atualizado {datetime.now():%H:%M:%S}")
-        for s in sessions:
-            self._card(s)
+        self._dados = dados
+        estrutura = [(b["certificado"]["id"], len(b["sessoes"])) for b in dados["certificados"]]
+        if estrutura != self._estrutura:          # primeira vez (ou mudou o número de sessões): monta
+            for w in self._lista.winfo_children():
+                w.destroy()
+            self._blocos = {}
+            for b in dados["certificados"]:
+                bloco = BlocoCertificado(self._lista, self, b["certificado"], [s["sessao"] for s in b["sessoes"]])
+                bloco.pack(fill="x", padx=4, pady=5)
+                self._blocos[b["certificado"]["id"]] = bloco
+            self._estrutura = estrutura
+        for b in dados["certificados"]:
+            self._blocos[b["certificado"]["id"]].atualizar(b)
+        t = dados["totais"]
+        self._totais.configure(text=f"{t['total']} sessões: {texto_contagem(t)}")
+        if not silencioso:
+            self.status(f"Atualizado {datetime.now():%H:%M:%S}")
 
-    def _card(self, s: dict):
-        cert = s["certificado"]
-        rotulo, cor = ROTULO_STATUS.get(s["status"], (s["status"], COR_NEUTRA))
-        card = ctk.CTkFrame(self._lista)
-        card.pack(fill="x", padx=4, pady=4)
-        card.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(card, text=rotulo, text_color=cor, width=100,
-                     font=ctk.CTkFont(weight="bold")).grid(row=0, column=0, padx=(12, 4), pady=(10, 2), sticky="w")
-        info = ctk.CTkFrame(card, fg_color="transparent")
-        info.grid(row=0, column=1, padx=4, pady=(10, 2), sticky="w")
-        ctk.CTkLabel(info, text=f"{cert['id']}. {cert['nome']}", font=ctk.CTkFont(weight="bold")).pack(anchor="w")
-        ctk.CTkLabel(info, text=f"{cert['razao_social']} · {cert['cnpj']}", text_color="gray60",
-                     font=ctk.CTkFont(size=11)).pack(anchor="w")
-
-        datas = ctk.CTkFrame(card, fg_color="transparent")
-        datas.grid(row=0, column=2, padx=8, pady=(10, 2), sticky="e")
-        for texto in (f"Login: {formatar_data(s.get('logged_in_at'))}",
-                      f"Verificada: {formatar_data(s.get('last_check_at'))}",
-                      f"CNPJs recebidos: {s.get('total_recebidas') or 0}"):
-            ctk.CTkLabel(datas, text=texto, text_color="gray60", font=ctk.CTkFont(size=11)).pack(anchor="e")
-
-        botoes = ctk.CTkFrame(card, fg_color="transparent")
-        botoes.grid(row=0, column=3, padx=(4, 12), pady=10)
-        ctk.CTkButton(botoes, text="Logar", width=90, fg_color=COR_LOGAR,
-                      command=lambda c=cert: self.logar(c)).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(botoes, text="Verificar", width=90, state="normal" if s["status"] != "sem_login" else "disabled",
-                      command=lambda c=cert: self.verificar(c)).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(botoes, text="Usar sessão", width=100, hover_color="#24804a",
-                      fg_color=COR_ATIVA if s["ativa"] else COR_DESATIVADO,
-                      state="normal" if s["ativa"] else "disabled",
-                      command=lambda c=cert: self.usar_sessao(c)).pack(side="left")
-
-        detalhe = s.get("motivo") if not s["ativa"] else None
-        if detalhe:
-            cor_detalhe = COR_NEUTRA if s["status"] == "sem_login" else COR_INATIVA
-            ctk.CTkLabel(card, text=detalhe, text_color=cor_detalhe, font=ctk.CTkFont(size=11),
-                         wraplength=800, justify="left").grid(row=1, column=0, columnspan=4, padx=12,
-                                                              pady=(0, 6), sticky="w")
+    def _exibir_reservas(self, dados, erro=None):
+        if erro:
+            self.status(f"Erro ao buscar as reservas: {erro}")
+            return
+        t = dados["totais"]
+        self._reservas_info.configure(text=f"{t['ocupadas']} em uso · {t['livres']} livre(s) · {t['esperando']} esperando")
+        tab = self._tab_reservas
+        selecionada = tab.selection()
+        tab.delete(*tab.get_children())
+        for c in dados["certificados"]:
+            cert = c["certificado"]
+            for r in c["reservas"]:
+                vence = formatar_data(r.get("expira_em")) + (" (renovada)" if r.get("renovada_em") else "")
+                tab.insert("", "end", iid=f"{cert['id']}|{r['sessao']}", values=(
+                    f"{cert['id']}. {cert['nome']}", r["sessao"], r.get("cliente"), formatar_data(r.get("inicio")),
+                    duracao_desde(r.get("inicio")), vence))
+        if selecionada and tab.exists(selecionada[0]):
+            tab.selection_set(selecionada[0])
+        esp = self._tab_espera
+        esp.delete(*esp.get_children())
+        for c in dados["certificados"]:
+            cert = c["certificado"]
+            for e in c["esperando"]:
+                esp.insert("", "end", values=(f"{cert['id']}. {cert['nome']}", e["posicao"], e["cliente"],
+                                              f"{formatar_data(e['desde'])} ({duracao_desde(e['desde'])})"))
 
     # ── Verificar ─────────────────────────────────────────────────────────────
 
-    def verificar(self, cert: dict):
+    def verificar(self, cert: dict, n: int):
         if not self._ocupar():
             return
-        self.status(f"A API está abrindo a página com a sessão de '{cert['nome']}'...")
+        self.status(f"A API está abrindo a página com a sessão {n} de '{cert['nome']}'...")
 
         def fim(res, erro):
             self._ocupado = False
             if erro:
-                self.status(f"Erro ao verificar '{cert['nome']}': {erro}")
+                self.status(f"Erro ao verificar a sessão {n} de '{cert['nome']}': {erro}")
             else:
-                self.status(f"'{cert['nome']}': {'ATIVA' if res['ativa'] else 'INATIVA'}"
-                            + (f" — {res['total_recebidas']} CNPJs em Recebidas" if res["ativa"]
-                               else f" — {res.get('motivo')}"))
-            self.after(300, self.carregar)
-        self.em_thread(lambda: api.verificar(cert["id"]), fim)
+                self.status(f"'{cert['nome']}' · sessão {n}: " + ("ATIVA" if res["ativa"] else f"INATIVA — {res.get('motivo')}"))
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.verificar(cert["id"], n), fim)
+
+    def verificar_certificado(self, cert: dict):
+        if not self._ocupar():
+            return
+        self.status(f"A API está verificando as sessões de '{cert['nome']}'...")
+
+        def fim(res, erro):
+            self._ocupado = False
+            self.status(f"Erro ao verificar '{cert['nome']}': {erro}" if erro
+                        else f"'{cert['nome']}': {texto_contagem(res['contagem'])}")
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.verificar_certificado(cert["id"]), fim)
 
     def verificar_todas(self):
         if not self._ocupar():
             return
-        self.status("A API está verificando todas as sessões (pode levar um minuto)...")
+        self.status("A API está verificando todas as sessões (pode levar alguns minutos)...")
 
         def fim(res, erro):
             self._ocupado = False
-            self._exibir(res, erro)
+            self._exibir(res, erro, silencioso=True)
+            if not erro:
+                self.status(f"Verificação concluída: {texto_contagem(res['totais'])}")
         self.em_thread(api.verificar_todas, fim)
-
-    # ── Aba CNPJs (espelho) ──────────────────────────────────────────────────
-
-    def carregar_espelho(self, forcar: bool = False):
-        if self.bloqueado:
-            return
-        self._espelho_info.configure(text="Carregando o espelho da API...")
-
-        def fim(res, erro):
-            if erro:
-                self._espelho_info.configure(text=f"Erro ao carregar os CNPJs: {erro}")
-                return
-            self._espelho, self._espelho_ts, self._espelho_sujo = res, time.time(), False
-            self._aplicar_filtro()
-        self.em_thread(api.espelho, fim)
-
-    def _agendar_filtro(self):
-        if self._filtro_after:
-            self.after_cancel(self._filtro_after)
-        self._filtro_after = self.after(250, self._aplicar_filtro)
-
-    def _aplicar_filtro(self):
-        self._filtro_after = None
-        linhas = filtrar_espelho(self._espelho, self._busca.get())
-        t = self._tab_cnpjs
-        t.delete(*t.get_children())
-        for e in linhas:
-            consultado = formatar_data(e.get("consultado_em"))
-            if not e["certificados"]:
-                aviso = " (sessões inativas na busca)" if e.get("sessoes_inativas") else ""
-                t.insert("", "end", iid=f"{e['digitos']}|0", tags=("ruim",), values=(
-                    e["documento"], e.get("nome") or "—", "não encontrado" + aviso, "", "", "", consultado))
-                continue
-            for x in e["certificados"]:
-                cert = x["certificado"]["nome"] + ("" if x["sessao_ativa"] else " (sessão inativa)")
-                tag = "ok" if (x["situacao"] or "").lower() == "ativa" and x["sessao_ativa"] else "neutro"
-                t.insert("", "end", iid=f"{e['digitos']}|{x['certificado']['id']}", tags=(tag,), values=(
-                    e["documento"], x["empresa"] or "—", cert, x["validade"] or "", x["situacao"] or "",
-                    formatar_data(x.get("lido_em")), consultado))
-        achados = sum(1 for e in self._espelho if e["encontrado"])
-        filtro = self._busca.get().strip()
-        self._espelho_info.configure(text=(
-            f"{len(linhas)} de {len(self._espelho)} documentos" if filtro else
-            f"{len(self._espelho)} documentos · {achados} em algum certificado") +
-            f" · espelho de {datetime.now():%H:%M:%S}. As listas são relidas a cada verificação/busca.")
-
-    def buscar_todos(self):
-        """Modal: escolhe os certificados e põe na fila a leitura completa da aba Recebidas de cada um."""
-        if not self._sessions:
-            self.status("Carregando as sessões... tente de novo em instantes.")
-            self.carregar()
-            return
-        dialogo = DialogLeitura(self, self._sessions)
-        self.wait_window(dialogo)
-        if not dialogo.resultado:
-            return
-        ids = dialogo.resultado
-        self.status(f"Colocando a leitura de {len(ids)} certificado(s) na fila...")
-
-        def fim(res, erro):
-            if erro:
-                self.status(f"Erro ao pedir a leitura: {erro}")
-                return messagebox.showerror("Buscar todos os CNPJs", str(erro))
-            for j in res["criados"] + res["reaproveitados"]:
-                self._minhas[j["id"]] = j
-            self.status(f"{len(res['criados'])} leitura(s) de certificado na fila"
-                        + (f", {len(res['reaproveitados'])} já estavam" if res["reaproveitados"] else "")
-                        + ". Acompanhe na Fila; a aba CNPJs atualiza sozinha quando terminar.")
-            self.mostrar(ABA_FILA)
-        self.em_thread(lambda: api.criar_leituras(ids), fim)
-
-    def reprocurar_selecionados(self):
-        docs = sorted({iid.split("|")[0] for iid in self._tab_cnpjs.selection()})
-        if not docs:
-            self.status("Selecione uma ou mais linhas na aba CNPJs (Ctrl/Shift + clique).")
-            return
-        self._enviar_jobs(docs, forcar=True)
-
-    # ── Aba Procurar ─────────────────────────────────────────────────────────
-
-    def _contar_documentos(self):
-        docs = extrair_documentos(self._texto_busca.get("1.0", "end"))
-        self._docs_info.configure(text=f"{len(docs)} documento(s) reconhecido(s)." if docs
-                                  else "Nenhum documento reconhecido.")
-        return docs
-
-    def importar_arquivo(self):
-        caminho = filedialog.askopenfilename(title="Arquivo com CNPJs/CPFs",
-                                             filetypes=[("Texto/CSV", "*.txt *.csv"), ("Todos", "*.*")])
-        if not caminho:
-            return
-        try:
-            texto = Path(caminho).read_text(encoding="utf-8-sig", errors="replace")
-        except OSError as e:
-            return messagebox.showerror("Importar", str(e))
-        self._texto_busca.insert("end", "\n" + texto)
-        self._contar_documentos()
-
-    def enfileirar(self):
-        docs = self._contar_documentos()
-        if not docs:
-            self.status("Nenhum CNPJ/CPF reconhecido no texto.")
-            return
-        self._enviar_jobs(docs, forcar=bool(self._forcar.get()), limpar_texto=True)
-
-    def _enviar_jobs(self, docs: list[str], forcar: bool, limpar_texto: bool = False):
-        self.status(f"Colocando {len(docs)} documento(s) na fila...")
-
-        def fim(res, erro):
-            if erro:
-                self.status(f"Erro ao colocar na fila: {erro}")
-                return messagebox.showerror("Fila", str(erro))
-            novos = res["criados"] + res["reaproveitados"]
-            for j in novos:
-                self._minhas[j["id"]] = j
-            if limpar_texto:
-                self._texto_busca.delete("1.0", "end")
-                self._contar_documentos()
-            self._render_minhas()
-            msg = f"{len(res['criados'])} na fila" + (f", {len(res['reaproveitados'])} já estavam na fila"
-                                                       if res["reaproveitados"] else "")
-            if res["invalidos"]:
-                msg += f", {len(res['invalidos'])} inválido(s): {', '.join(res['invalidos'][:5])}"
-            self.status(msg + ". Os resultados aparecem na aba Procurar; a fila geral está na aba Fila.")
-            self.mostrar(ABA_PROCURAR)
-            self._tick_fila(agendar=False)
-        self.em_thread(lambda: api.criar_jobs(docs, forcar), fim)
-
-    def limpar_minhas(self):
-        self._minhas = {i: j for i, j in self._minhas.items() if j["status"] in ("fila", "rodando")}
-        self._render_minhas()
-
-    def _render_minhas(self):
-        t = self._tab_minhas
-        t.delete(*t.get_children())
-        for j in self._minhas.values():
-            if j.get("tipo") == "leitura":
-                continue
-            st, tag = rotulo_job(j)
-            r = (j.get("resultado") or {}).get("resultados") or []
-            prim = r[0] if r else {}
-            certs = ", ".join(x["certificado"]["nome"] for x in r)
-            t.insert("", "end", iid=j["id"], tags=(tag,), values=(
-                j["documento"], st, certs or ("—" if j["status"] == "ok" else ""), prim.get("empresa") or "",
-                prim.get("validade") or "", prim.get("situacao") or "", formatar_data(j.get("terminado_em"))))
-
-    # ── Aba Fila (tempo real) ────────────────────────────────────────────────
-
-    def _tick_fila(self, agendar: bool = True):
-        if agendar:
-            self.after(INTERVALO_FILA_MS, self._tick_fila)
-        if self._consultando_fila or self.bloqueado or not CONFIG["api_secret"]:
-            return
-        aba = self._aba
-        pendentes = [i for i, j in self._minhas.items() if j["status"] in ("fila", "rodando")]
-        if aba != ABA_FILA and not pendentes:
-            return
-        self._consultando_fila = True
-
-        def trabalho():
-            geral = api.jobs(limite=500) if aba == ABA_FILA else None
-            minhas = api.jobs(ids=pendentes[:150]) if pendentes else None
-            return geral, minhas
-
-        def fim(res, erro):
-            self._consultando_fila = False
-            if erro:
-                self._fila_info.configure(text=f"Fila: erro ao consultar a API — {erro}")
-                return
-            geral, minhas = res
-            if geral:
-                self._render_fila(geral)
-            atualizou = False
-            for fonte in (minhas, geral):
-                for j in (fonte or {}).get("jobs", []):
-                    if j["id"] in self._minhas:
-                        if self._minhas[j["id"]]["status"] in ("fila", "rodando") and j["status"] in ("ok", "erro"):
-                            self._espelho_sujo = True
-                        self._minhas[j["id"]] = j
-                        atualizou = True
-            if atualizou:
-                self._render_minhas()
-                restantes = sum(1 for j in self._minhas.values() if j["status"] in ("fila", "rodando"))
-                if not restantes and self._espelho_sujo and self._aba == ABA_CNPJS:
-                    self.carregar_espelho()
-        self.em_thread(trabalho, fim)
-
-    def _render_fila(self, dados: dict):
-        c = dados["contagem"]
-        self._fila_info.configure(text=(
-            f"Na fila: {c['fila']}   ·   Rodando: {c['rodando']}   ·   Concluídos: {c['ok']}   ·   "
-            f"Erros: {c['erro']}   ·   {dados.get('workers', '?')} buscas ao mesmo tempo   "
-            f"(atualizado {datetime.now():%H:%M:%S})"))
-        t = self._tab_fila
-        selecao = set(t.selection())
-        t.delete(*t.get_children())
-        for j in dados["jobs"]:
-            st, tag = rotulo_job(j)
-            res = j.get("resultado") or {}
-            texto = j.get("erro") or (res.get("mensagem") or "").replace("\n", " ")
-            t.insert("", "end", iid=j["id"], tags=(tag,), values=(
-                j.get("posicao") or "", j["documento"], st, "sim" if j["forcar"] else "não", j.get("cliente") or "—",
-                formatar_hora(j.get("criado_em")), f"{j['duracao_s']}s" if j.get("duracao_s") is not None else "",
-                texto))
-        for iid in selecao & set(t.get_children()):
-            t.selection_add(iid)
-
-    def limpar_concluidos(self):
-        def fim(res, erro):
-            if erro:
-                return self.status(f"Erro: {erro}")
-            self.status(f"{res['removidos']} job(s) concluído(s) removidos da fila.")
-            self._tick_fila(agendar=False)
-        self.em_thread(api.limpar_jobs, fim)
 
     # ── Login ─────────────────────────────────────────────────────────────────
     #   Logar → abre o Chrome → operador faz o login gov.br → clica em "Capturar sessão"
-    #   → app captura e envia → API testa. Deu certo: fecha o Chrome (e segue a fila).
-    #   Não deu: o Chrome fica aberto para tentar capturar de novo ou cancelar.
+    #   → app captura e envia para a sessão escolhida → API testa. Deu certo: fecha o Chrome
+    #   (e segue a fila). Não deu: o Chrome fica aberto para tentar capturar de novo ou cancelar.
 
     def _barra_login(self, texto: str, ativo: bool):
         self._login_info.configure(text=texto, text_color=("gray10", "gray90") if ativo else "gray55")
@@ -1260,28 +1062,48 @@ class App(PaginaRpaProc, ctk.CTk):
         self._btn_cancelar.configure(state="normal" if ativo else "disabled",
                                      fg_color="gray40" if ativo else COR_DESATIVADO)
 
-    def logar_inativos(self):
-        pendentes = [s["certificado"] for s in self._sessions if not s["ativa"]]
-        if not pendentes:
-            self.status("Todas as sessões estão ativas.")
+    def logar_pendentes(self, cert: dict | None):
+        """Loga em sequência as sessões inativas ou sem login: todas do certificado 1 (sessão 1, 2...),
+        depois todas do certificado 2, e assim por diante. cert = só as daquele certificado."""
+        if self._ocupado:
+            return self.status("Aguarde a operação atual terminar (ou cancele o login em andamento).")
+        if not self._dados:
+            self.status("Carregando as sessões... tente de novo em instantes.")
+            return self.carregar()
+        fila = [(b["certificado"], s["sessao"]) for b in self._dados["certificados"]
+                if cert is None or b["certificado"]["id"] == cert["id"]
+                for s in b["sessoes"] if pendente(s)]
+        if not fila:
+            self.status("Nenhuma sessão pendente: todas estão livres ou ocupadas.")
             return
-        nomes = "\n".join(f"  {c['id']}. {c['nome']}" for c in pendentes)
-        if not messagebox.askyesno("Logar inativos", f"Logar em sequência nestes certificados?\n\n{nomes}"):
+        por_cert = {}
+        for c, n in fila:
+            por_cert.setdefault((c["id"], c["nome"]), []).append(str(n))
+        resumo = "\n".join(f"  {cid}. {nome}: sessões {', '.join(ns)}" for (cid, nome), ns in por_cert.items())
+        if not messagebox.askyesno("Logar pendentes",
+                                   f"Logar em sequência {len(fila)} sessão(ões)?\n\n{resumo}\n\n"
+                                   f"Para cada uma, o Chrome abre limpo: faça o login gov.br com o certificado "
+                                   f"indicado e clique em 'Capturar sessão'."):
             return
-        self._fila = pendentes[1:]
-        self.logar(pendentes[0])
+        self._fila = fila[1:]
+        self._logados = set()
+        self.logar(*fila[0], em_sequencia=True)
 
-    def logar(self, cert: dict):
+    def logar(self, cert: dict, n: int, em_sequencia: bool = False):
         if not self._ocupar():
             return
-        login = self._login = ChromeLogin(cert["id"])
-        self._login_cert = cert
-        self.status(f"Abrindo o Chrome para '{cert['nome']}'...")
+        if not em_sequencia:
+            self._fila, self._logados = [], set()
+        login = self._login = ChromeLogin(cert["id"], n)
+        self._login_alvo = (cert, n)
+        self.status(f"Abrindo o Chrome para '{cert['nome']}' · sessão {n}...")
 
         def aberto(_res, erro):
             if erro:
                 return self._fim_login(f"Erro ao abrir o Chrome: {erro}")
-            self._barra_login(f"Login em andamento: {cert['id']}. {cert['nome']} ({cert['cnpj']})", True)
+            restantes = f"  ·  depois desta: {len(self._fila)} na fila" if self._fila else ""
+            self._barra_login(f"Login em andamento: {cert['id']}. {cert['nome']} ({cert['cnpj']}) · "
+                              f"SESSÃO {n}{restantes}", True)
             self.status(f"Faça o login gov.br com o certificado {cert['razao_social']} ({cert['cnpj']}). "
                         f"Quando a página 'Minhas Autorizações de Acesso' abrir, clique em 'Capturar sessão'.")
             threading.Thread(target=self._vigiar, args=(login,), daemon=True).start()
@@ -1308,51 +1130,57 @@ class App(PaginaRpaProc, ctk.CTk):
             self.after(0, lambda: self._fim_login(f"Login cancelado: {ESPERA_LOGIN_S // 60} min sem captura."))
 
     def capturar_sessao(self):
-        login, cert = self._login, self._login_cert
+        login, alvo = self._login, self._login_alvo
         if not login or self._capturando:
             return
         self._capturando = True
         self._btn_capturar.configure(state="disabled")
-        self.status(f"Capturando a sessão de '{cert['nome']}'...")
+        self.status(f"Capturando a sessão {alvo[1]} de '{alvo[0]['nome']}'...")
 
         def fim(dados, erro):
             if self._login is not login:
                 return
             if erro:
                 return self._falha_captura(f"Não deu para capturar: {erro}")
-            self._conferir_e_enviar(cert, dados)
+            self._conferir_e_enviar(alvo, dados)
         self.em_thread(login.capturar, fim)
 
-    def _conferir_e_enviar(self, cert: dict, dados: dict):
-        destino = cert
+    def _conferir_e_enviar(self, alvo: tuple, dados: dict):
+        cert, n = alvo
         titular = dados.get("titular_cnpj")
         if titular and titular != so_digitos(cert["cnpj"]):
-            dono = next((s["certificado"] for s in self._sessions
-                         if so_digitos(s["certificado"]["cnpj"]) == titular), None)
+            dono = next((b for b in (self._dados or {}).get("certificados", [])
+                         if so_digitos(b["certificado"]["cnpj"]) == titular), None)
             if not dono:
                 return self._falha_captura(f"O login entrou com o CNPJ {titular}, que não é de nenhum "
                                            f"certificado cadastrado. Nada foi enviado.")
+            livre = next((s["sessao"] for s in dono["sessoes"] if pendente(s)), None)
+            outro = dono["certificado"]
+            if livre is None:
+                return self._falha_captura(f"Você logou com {outro['nome']} ({outro['cnpj']}), não com "
+                                           f"{cert['nome']}, e {outro['nome']} não tem sessão pendente. Nada foi enviado.")
             if not messagebox.askyesno(
                     "Certificado diferente",
-                    f"Você logou com {dono['nome']} ({dono['cnpj']}), não com {cert['nome']}.\n\n"
-                    f"Salvar este login na sessão de {dono['nome']}?"):
+                    f"Você logou com {outro['nome']} ({outro['cnpj']}), não com {cert['nome']}.\n\n"
+                    f"Salvar este login na sessão {livre} de {outro['nome']}?"):
                 return self._falha_captura("Nada foi enviado (certificado diferente do pedido).")
-            destino = dono
+            cert, n = outro, livre
+            self._fila = [(c, m) for c, m in self._fila if (c["id"], m) != (cert["id"], n)]
         elif not titular:
             self.status("Aviso: não consegui ler o CNPJ logado no cabeçalho da página — enviando mesmo assim.")
 
-        self.status(f"Enviando a sessão de '{destino['nome']}' para a API ({len(dados['cookies'])} cookies) "
+        self.status(f"Enviando a sessão {n} de '{cert['nome']}' para a API ({len(dados['cookies'])} cookies) "
                     f"— a API está testando...")
 
         def fim(res, erro):
             if erro:
-                return self._falha_captura(f"A API recusou o login de '{destino['nome']}': {erro}")
+                return self._falha_captura(f"A API recusou o login da sessão {n} de '{cert['nome']}': {erro}")
             if res["ativa"]:
-                return self._fim_login(f"✓ '{destino['nome']}' ativa na API — {res['total_recebidas']} CNPJs "
-                                       f"em Recebidas.", sucesso=True)
-            self._falha_captura(f"A API recebeu o login de '{destino['nome']}', mas não conseguiu usar a "
-                                f"sessão: {res.get('motivo')}")
-        self.em_thread(lambda: api.enviar_login(destino["id"], dados), fim)
+                self._logados.add(cert["id"])
+                return self._fim_login(f"✓ '{cert['nome']}' · sessão {n} ativa na API.", sucesso=True)
+            self._falha_captura(f"A API recebeu o login da sessão {n} de '{cert['nome']}', mas não conseguiu "
+                                f"usar a sessão: {res.get('motivo')}")
+        self.em_thread(lambda: api.enviar_login(cert["id"], n, dados), fim)
 
     def _falha_captura(self, mensagem: str):
         """Captura não serviu: o Chrome continua aberto para tentar de novo ou cancelar."""
@@ -1364,12 +1192,17 @@ class App(PaginaRpaProc, ctk.CTk):
         messagebox.showwarning("Capturar sessão", mensagem)
 
     def cancelar_login(self):
-        if self._login and messagebox.askyesno("Cancelar login", "Fechar o Chrome e cancelar este login?"):
+        if not self._login:
+            return
+        texto = "Fechar o Chrome e cancelar este login?"
+        if self._fila:
+            texto += f"\n\nAs {len(self._fila)} sessão(ões) que estavam na fila também são canceladas."
+        if messagebox.askyesno("Cancelar login", texto):
             self._fim_login("Login cancelado.", avisar=False)
 
     def _fim_login(self, mensagem: str, sucesso: bool = False, avisar: bool = True):
         login, self._login = self._login, None
-        self._login_cert, self._capturando = None, False
+        self._login_alvo, self._capturando = None, False
         if login:
             threading.Thread(target=login.fechar, daemon=True).start()
         self._ocupado = False
@@ -1379,34 +1212,168 @@ class App(PaginaRpaProc, ctk.CTk):
             if avisar:
                 messagebox.showwarning("Login", mensagem)
             self._fila = []
-        self.carregar()
+        self.carregar(silencioso=True)
         if sucesso and self._fila:
             proximo = self._fila.pop(0)
-            self.after(2500, lambda: self.logar(proximo))
+            self.after(2500, lambda: self.logar(*proximo, em_sequencia=True))
+        elif sucesso and len(self._logados) > 0 and self._sequencia_terminou():
+            self._conferir_logados()
 
-    # ── Usar sessão ───────────────────────────────────────────────────────────
+    def _sequencia_terminou(self) -> bool:
+        return not self._fila and not self._login
 
-    def usar_sessao(self, cert: dict):
-        """Abre um Chrome (separado do login) já logado com a sessão salva na API."""
-        self.status(f"Abrindo o Chrome com a sessão de '{cert['nome']}'...")
+    def _conferir_logados(self):
+        """No fim de uma sequência, verifica de novo os certificados logados: confirma que os logins
+        novos não derrubaram as sessões anteriores do mesmo certificado."""
+        certs = [b["certificado"] for b in (self._dados or {}).get("certificados", [])
+                 if b["certificado"]["id"] in self._logados]
+        self._logados = set()
+        if not certs or not self._ocupar():
+            return
+        self.status(f"Sequência concluída. Conferindo as sessões de {len(certs)} certificado(s)...")
 
         def trabalho():
-            cred   = api.credenciais(cert["id"])
-            chrome = ChromeSessao(cert["id"], cred.get("user_agent"))
-            return chrome.abrir_com(cred), chrome.aviso
+            return [api.verificar_certificado(c["id"]) for c in certs]
+
+        def fim(res, erro):
+            self._ocupado = False
+            self.carregar(silencioso=True)
+            if erro:
+                return self.status(f"Sequência concluída, mas a conferência falhou: {erro}")
+            caidas = [f"{b['certificado']['nome']}: {b['contagem']['inativas']} inativa(s)"
+                      for b in res if b["contagem"]["inativas"]]
+            if caidas:
+                msg = ("Sequência concluída, mas algumas sessões caíram depois dos logins novos:\n\n"
+                       + "\n".join(caidas) + "\n\nUse 'Logar pendentes' para logar de novo.")
+                self.status(msg.replace("\n", " "))
+                messagebox.showwarning("Logar pendentes", msg)
+            else:
+                self.status("✓ Sequência concluída: todas as sessões logadas continuam ativas.")
+        self.em_thread(trabalho, fim)
+
+    # ── Usar sessão (reserva pelo app) ────────────────────────────────────────
+
+    def usar_sessao(self, cert: dict, n: int):
+        """Reserva a sessão na API (fica ocupada por você) e abre um Chrome já logado com ela.
+        Quando o Chrome é fechado, o app devolve a sessão."""
+        self.status(f"Reservando a sessão {n} de '{cert['nome']}' e abrindo o Chrome...")
+
+        def trabalho():
+            reserva = api.reservar(cert["id"], n, DURACAO_USO_S)
+            chrome = ChromeSessao(cert["id"], n, reserva.get("user_agent"))
+            self._minhas[(cert["id"], n)] = {"token": reserva["token"], "chrome": chrome}
+            try:
+                url = chrome.abrir_com(reserva)
+            except Exception:
+                self._devolver_agora(cert["id"], n)
+                raise
+            return url, chrome
 
         def fim(res, erro):
             if erro:
-                self.status(f"Erro ao usar a sessão de '{cert['nome']}': {erro}")
+                self.status(f"Erro ao usar a sessão {n} de '{cert['nome']}': {erro}")
+                self.carregar(silencioso=True)
                 return messagebox.showerror("Usar sessão", str(erro))
-            url, aviso = res
+            url, chrome = res
+            self.carregar(silencioso=True)
             if "acesso.gov.br" in url or "login" in url.lower():
-                msg = (f"A sessão de '{cert['nome']}' não abriu: a página foi para o login ({url}). "
+                msg = (f"A sessão {n} de '{cert['nome']}' não abriu: a página foi para o login ({url}). "
                        f"Ela pode ter expirado — use 'Verificar' ou faça o login de novo.")
                 self.status(msg)
                 return messagebox.showwarning("Usar sessão", msg)
-            self.status(f"✓ Chrome aberto com a sessão de '{cert['nome']}'." + (f" ({aviso})" if aviso else ""))
+            self.status(f"✓ Chrome aberto com a sessão {n} de '{cert['nome']}' (reservada para você). "
+                        f"Ao fechar o Chrome, a sessão é devolvida." + (f" ({chrome.aviso})" if chrome.aviso else ""))
+            threading.Thread(target=self._vigiar_uso, args=(cert["id"], n, chrome), daemon=True).start()
         self.em_thread(trabalho, fim)
+
+    def _vigiar_uso(self, cert_id: int, n: int, chrome: ChromeSessao):
+        """Devolve a sessão quando o Chrome do "Usar sessão" é fechado."""
+        fechado = 0
+        while (self._minhas.get((cert_id, n)) or {}).get("chrome") is chrome:
+            time.sleep(3)
+            fechado = fechado + 1 if chrome.abas() is None else 0
+            if fechado >= 2:
+                self._devolver_agora(cert_id, n)
+                self.after(0, lambda: (self.status(f"Chrome fechado: sessão {n} do certificado {cert_id} devolvida."),
+                                       self.carregar(silencioso=True)))
+                return
+
+    def _devolver_agora(self, cert_id: int, n: int):
+        """Conclui a reserva deste app (síncrono: chamar fora da thread da interface)."""
+        minha = self._minhas.pop((cert_id, n), None)
+        if minha:
+            try:
+                api.concluir(minha["token"])
+            except Exception:
+                pass
+
+    def devolver(self, cert_id: int, n: int):
+        """Botão 'Devolver': fecha o Chrome do 'Usar sessão' e devolve a sessão."""
+        minha = self._minhas.get((cert_id, n))
+        if not minha:
+            return
+
+        def trabalho():
+            minha["chrome"].fechar()
+            self._devolver_agora(cert_id, n)
+
+        self.em_thread(trabalho, lambda _r, _e: (self.status(f"Sessão {n} do certificado {cert_id} devolvida."),
+                                                 self.carregar(silencioso=True)))
+
+    def _renovar_minhas(self):
+        """Renova as reservas do 'Usar sessão' enquanto o app e o Chrome estão abertos."""
+        def trabalho():
+            for chave, minha in list(self._minhas.items()):
+                try:
+                    api.renovar(minha["token"], DURACAO_USO_S)
+                except Exception:
+                    self._minhas.pop(chave, None)      # perdeu a reserva (liberada ou vencida)
+        threading.Thread(target=trabalho, daemon=True).start()
+        self.after(RENOVAR_USO_S * 1000, self._renovar_minhas)
+
+    # ── Liberar (reserva de outra automação) ──────────────────────────────────
+
+    def liberar(self, cert: dict, n: int, cliente: str | None):
+        if not messagebox.askyesno(
+                "Liberar sessão",
+                f"Liberar a sessão {n} de '{cert['nome']}'?\n\nEla está com '{cliente}'. A automação perde a "
+                f"reserva. Use só se ela travou. A sessão é verificada antes de voltar a ser entregue."):
+            return
+        self.status(f"Liberando a sessão {n} de '{cert['nome']}'...")
+
+        def fim(_res, erro):
+            self.status(f"Erro ao liberar: {erro}" if erro else f"Sessão {n} de '{cert['nome']}' liberada: verificando.")
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.liberar(cert["id"], n), fim)
+
+    def liberar_selecionada(self):
+        sel = self._tab_reservas.selection()
+        if not sel:
+            return self.status("Selecione uma reserva na tabela.")
+        cert_id, n = (int(x) for x in sel[0].split("|"))
+        valores = self._tab_reservas.item(sel[0], "values")
+        cert = {"id": cert_id, "nome": str(valores[0]).split(". ", 1)[-1]}
+        if self.minha_reserva(cert_id, n):
+            return self.devolver(cert_id, n)
+        self.liberar(cert, n, valores[2])
+
+    # ── Fechar ────────────────────────────────────────────────────────────────
+
+    def ao_fechar(self):
+        """Devolve as sessões do 'Usar sessão' antes de fechar o app."""
+        if self._minhas:
+            if not messagebox.askyesno("Fechar", f"Você está usando {len(self._minhas)} sessão(ões). "
+                                                 f"Fechar o app devolve todas. Continuar?"):
+                return
+            for (cert_id, n), minha in list(self._minhas.items()):
+                try:
+                    minha["chrome"].fechar()
+                except Exception:
+                    pass
+                self._devolver_agora(cert_id, n)
+        if self._login:
+            self._login.fechar()
+        self.destroy()
 
 
 if __name__ == "__main__":

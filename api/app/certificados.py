@@ -1,8 +1,9 @@
 """
 certificados.py
 ===============
-Os certificados digitais do grupo (certificados.json). Cada um tem UMA sessão na API,
-identificada pelo mesmo id (1–9).
+Os certificados digitais do grupo (certificados.json). Cada certificado tem VÁRIAS sessões na
+API (sessão 1..N, padrão SESSOES_POR_CERTIFICADO = 5). Uma sessão é identificada pelo par
+(id do certificado, número da sessão), ex.: certificado 8, sessão 3.
 """
 
 import json
@@ -50,6 +51,24 @@ def obter(chave) -> dict | None:
     return None
 
 
+def total_sessoes(cert: dict) -> int:
+    """Quantas sessões o certificado tem: o campo "sessoes" do certificados.json ou o padrão."""
+    try:
+        n = int(cert.get("sessoes") or config.SESSOES_POR_CERTIFICADO)
+    except (TypeError, ValueError):
+        n = config.SESSOES_POR_CERTIFICADO
+    return max(1, min(n, 50))
+
+
+def numeros_sessoes(cert: dict) -> list[int]:
+    return list(range(1, total_sessoes(cert) + 1))
+
+
+def todas_sessoes() -> list[tuple[dict, int]]:
+    """(certificado, sessão) de todas as sessões, na ordem: certificado 1 sessões 1..N, certificado 2..."""
+    return [(c, n) for c in listar() for n in numeros_sessoes(c)]
+
+
 def identificacao(cert: dict) -> dict:
     """Resumo do certificado para as respostas da API."""
     return {
@@ -58,4 +77,5 @@ def identificacao(cert: dict) -> dict:
         "razao_social": cert.get("razao_social"),
         "cnpj":         formatar_documento(cert.get("cnpj")),
         "profile_key":  cert.get("profile_key"),
+        "sessoes":      total_sessoes(cert),
     }

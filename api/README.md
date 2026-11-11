@@ -1,183 +1,234 @@
-# Receita Sessions API
+# Receita Sessions API: gerenciador de sessões
 
-API que guarda as sessões dos **9 certificados** do grupo na página
-[Minhas Autorizações de Acesso](https://servicos.receitafederal.gov.br/servico/autorizacoes/minhas-autorizacoes)
-da Receita Federal e responde **em qual certificado um CNPJ está autorizado** (aba *Recebidas*).
+API que guarda **várias sessões por certificado** (padrão: 5 para cada um dos 9 certificados do grupo) no portal
+da Receita Federal ([servicos.receitafederal.gov.br](https://servicos.receitafederal.gov.br/)) e **empresta essas
+sessões às automações do time**. A automação "gruda" numa sessão livre, usa à vontade e depois a devolve.
 
-O login não é automatizado: o operador loga pelo app desktop (`desktop/receita_app.py`, ver `desktop/README.md`)
-e o app envia a sessão para a API.
+O login não é automatizado. O operador loga cada sessão pelo app desktop (`desktop/receita_app.py`, ver
+`desktop/README.md`), e o app envia a sessão para a API.
 
-## Interface web
+> Esta versão (3.x, branch `portal-receitas-multi-sessions`) é só o gerenciador de sessões. O RPA Proc
+> (procurações eletrônicas) e a busca de CNPJ (fila, espelho) ficaram de fora e continuam na branch `portal-receita`.
 
-A API também serve uma página com as mesmas operações do app desktop: **`http://<IP da VM>:3068/`**.
-Ela não precisa de serviço novo no Docker.
+## Estados de uma sessão
 
-- **Entrada:** nome + `SECRET_LOGIN`, o mesmo do app (vai no `.env` da API). A conferência é feita no
-  servidor; a senha e o `API_SECRET` nunca vão para o navegador.
-- **Sessão:** um cookie assinado, HttpOnly e restrito ao próprio site, que vale `WEB_SESSAO_HORAS`
-  (padrão 12 h). Ações que mudam algo exigem também o header `X-Web` (proteção contra CSRF).
-- **Tentativas erradas:** 5 seguidas no mesmo IP bloqueiam por 5 minutos.
-- **O que a web faz:**
-  - Sessões: ver o status, Verificar e Verificar todas.
-  - CNPJs: espelho com busca, Buscar todos os CNPJs, procurar de novo.
-  - Procurar: colar ou importar CNPJs, com Forçar.
-  - Fila, ao vivo.
-  - RPA Proc completo: Painel, Execuções, Eventos, Resultados e Logs, com o print dos erros.
-- **Só no app desktop:** login e Capturar sessão, e Usar sessão. Precisam do Chrome com o certificado da
-  máquina do usuário. A rota que entrega os cookies das sessões (`/api/sessions/{id}/credenciais`) continua
-  exigindo o `x-api-secret` e nunca aceita a sessão web.
+Uma sessão é o par **certificado + número** (ex.: certificado 8, sessão 3; aparece como `8-3`).
 
-Arquivos: `app/web.py` (entrada e sessão) e `app/web/` (`index.html`, `app.js`, `estilo.css`, sem build).
+| Status | Na tela | O que é |
+|---|---|---|
+| `active` | **Livre** | Logada, funcionando e disponível para reservar |
+| `busy` | **Ocupada** | Reservada por uma automação (ou pelo "Usar sessão" do app) |
+| `inactive` | **Inativa** | O session renewer (ou uma verificação) não conseguiu entrar com ela. Precisa de login de novo |
+| `sem_login` | **Sem login** | Nenhum login enviado ainda |
+
+```
+sem_login ──login──▶ active ◀──concluir── busy
+                      │  ▲                  ▲
+          renewer não │  │ login            │ reservar
+          conseguiu   ▼  │                  │
+                    inactive        active ─┘
+```
+
+- **Session renewer:** a cada `KEEPALIVE_INTERVALO_S` (padrão 10 min), a API abre a página
+  *Minhas Autorizações* com cada sessão **livre**. Isso mantém a sessão viva no servidor da Receita.
+  - Se não conseguir entrar (caiu no login, ou a aba *Recebidas* veio vazia), a sessão fica **inativa**.
+    É a mesma lógica da versão anterior.
+  - Sessões **ocupadas** ficam de fora: quem está com elas é quem as usa.
+- **Verificando:** enquanto a API abre a página com uma sessão, ela não é entregue a ninguém.
 
 ## Fluxo
 
-1. **De manhã:** no app, *Logar inativos* abre um Chrome por certificado. O operador
-   faz o login gov.br e, com a página *Minhas Autorizações* aberta, clica em *Capturar sessão*.
-   O app envia cookies, `localStorage`, `sessionStorage` e o user agent para a API.
-   A API confere na hora se consegue usar a sessão.
-2. **Status:** `session_status.py` abre a página num Chromium headless com a sessão,
-   clica em *Recebidas* e lê a tabela (todas as páginas). Se tiver algum CNPJ/CPF, a sessão
-   está **ativa**. Se cair no login ou vier vazia, está **inativa**.
-   A cada `KEEPALIVE_INTERVALO_S` a API refaz isso nas sessões ativas, para mantê-las vivas.
-3. **Consulta:** `GET /api/cnpj/{cnpj}` verifica todas as sessões e procura o CNPJ
-   nas listas *Recebidas*. A resposta diz o certificado, a empresa, a validade e a situação.
-   Se alguma sessão estiver inativa, a busca é feita nas ativas e volta `"completo": false`.
+1. **Criar as sessões (operador, no app desktop).**
+   - *Logar pendentes* abre um Chrome limpo para a sessão 1 do certificado 1. O operador faz o login gov.br e
+     clica em *Capturar sessão*. Em seguida o app abre a sessão 2 do certificado 1, e assim até a última
+     sessão do último certificado.
+   - Cada login é independente: perfil do Chrome novo a cada vez.
+   - No fim da sequência, o app verifica de novo os certificados que logou. Assim ele confirma que os logins
+     novos não derrubaram as sessões anteriores do mesmo certificado.
+2. **Usar (automações).**
+   - A automação reserva uma sessão: `POST /api/reservas`. A sessão fica **ocupada**.
+   - A resposta traz o `token` da reserva e os cookies/storage para usar.
+3. **Concluir.**
+   - A automação devolve a sessão: `POST /api/reservas/{token}/concluir`. A sessão volta a ficar **livre**.
+   - Se a sessão não funcionou, a automação manda `"invalida": true` e a sessão fica **inativa**.
+4. **Prazo.**
+   - Toda reserva vence (`expira_em`, padrão 30 min). Para atividades longas, a automação renova:
+     `POST /api/reservas/{token}/renovar`.
+   - Reserva vencida (a automação travou ou esqueceu de concluir): a sessão é liberada sozinha e **verificada
+     antes** de ser entregue de novo.
 
-## Fila de buscas e espelho
+## Reservas (para as automações)
 
-- **O caro é ler as páginas dos certificados, não procurar o CNPJ nelas.** Por isso a fila
-  (`CONSULTA_WORKERS` buscas ao mesmo tempo) faz os jobs de uma mesma leva **compartilharem
-  as leituras**. Uma busca forçada de 300 CNPJs lê cada certificado **uma vez**.
-  - **Forçado:** o job só aceita leituras de certificado iniciadas depois que ele foi pedido.
-  - **Normal:** aceita leituras de até `CONSULTA_CACHE_S` segundos atrás.
-- **O espelho (`/api/cnpjs`) é montado a partir da última lista lida de cada certificado.**
-  Toda leitura o atualiza: "Verificar", keepalive e buscas da fila. Ele também inclui o registro
-  das buscas (`/data/consultas.json`): quando cada documento foi procurado e quais não foram encontrados.
-- **Os jobs ficam em memória.** Um restart da API esvazia a fila; o espelho e o registro ficam.
+Todas as rotas de reserva exigem o header `x-api-secret` (o mesmo `API_SECRET` do `.env`).
+Elas não aceitam a sessão da interface web.
 
-## RPA Proc (etapa final do rpa_proc_eletronica)
+### `POST /api/reservas`: reservar uma sessão
 
-O módulo `app/rpa_proc/` faz o que o robô `rpa_proc_eletronica` faz depois do login, como um
-**fluxo à parte**: usa a sessão de cada certificado salva no aplogin, sem login, sem
-PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na aba *Recebidas*:
+```json
+{ "certificado": "8", "cliente": "robo-dctfweb", "duracao_s": 1800, "esperar_s": 120 }
+```
 
-| Fase | O que faz |
+| Campo | |
 |---|---|
-| Em Análise | Extrai os dados do modal e grava. Valida no portal (Validar → Confirmar) **só CNPJ, nunca CPF**, só se o registro foi gravado e só com "Validar Em Análise" ligado |
-| Expirada / Cancelada | Extrai os dados do modal, incluindo "Dados do Cancelamento" |
-| Ativa | Lê o PDF da procuração (fitz → pypdf → OCR) e audita os serviços autorizados |
+| `certificado` | id (1–9), CNPJ (com ou sem pontuação) ou `profile_key` (ex.: `audit`) |
+| `cliente` | Nome da automação: aparece nas telas, nos logs e na aplogs |
+| `duracao_s` | Prazo da reserva (padrão `RESERVA_DURACAO_S` = 1800; máximo `RESERVA_MAX_S` = 14400) |
+| `esperar_s` | Sem sessão livre, **espera na fila** até isso (máximo `RESERVA_ESPERA_MAX_S` = 600). `0` (padrão) = responde 409 na hora |
+| `sessao` | Opcional: uma sessão específica (ex.: `3`). Sem fila de espera |
 
-- **Regras de negócio:** `regras.py` é cópia literal das funções do robô (auditoria de serviços,
-  "todos os serviços", datas, cancelamento).
-- **Gravação:** a linha vai para `cnpj_certificados` com a mesma chave
-  `(cnpj, certificado_sessao, validade)` e os mesmos nomes de `certificado_sessao` do robô
-  (`certificados_proc.py`).
-- **Plano:** vem do espelho do aplogin (a lista *Recebidas* já lida de cada certificado).
-- **Cache:** igual ao `cnpj_ja_processado` do robô. Um item já extraído por completo, com o mesmo
-  status, é pulado. Extração incompleta sempre é re-tentada.
+**Fila de espera.**
+- Quem pede com `esperar_s` entra numa fila **por certificado**, por ordem de chegada.
+- Quando uma sessão do certificado fica livre, ela vai para o primeiro da fila.
+- A sessão pode ficar livre por conclusão, vencimento ou login novo.
+- Entre as sessões livres, a API entrega a usada há mais tempo, para revezar as 5.
 
-**Modos**
-- **Simulação (padrão):** não grava e não valida. Compara cada procuração com o banco e registra
-  se *inseriria*, *atualizaria* (quais campos) ou se está *igual ao banco*.
-- **Produção:** grava (upsert). A validação de "Em Análise" é uma chave separada, desligada por padrão.
-- **Proteção de serviços** (ligada por padrão): se a leitura atual vier incompleta (ex.: PDF sem texto),
-  o upsert mantém os serviços que já estão no banco, em vez de apagá-los.
-
-**Segmentação**
-- O módulo tem navegador próprio (aberto e fechado a cada execução), agendador próprio e dados em
-  `/data/rpa_proc/`.
-- Ele só **lê** as sessões e o espelho. Não muda status de sessão, cookies, espelho nem a fila de CNPJs.
-
-**Agenda:** com o RPA ligado, dentro da janela (padrão 00:00–08:00), uma execução começa quando a
-anterior terminou há `intervalo_min` minutos. "Executar agora" ignora a janela.
-
-**Registro** (`/data/rpa_proc/`)
-- `eventos.jsonl`: tudo que rolou.
-- `execucoes.json`: o histórico das execuções.
-- `resultados/<execução>.jsonl`: cada procuração, com a linha gravada ou que seria gravada e as diferenças.
-- `debug_pdfs/`: PDFs com texto insuficiente.
-
-**OCR:** a cascata é a mesma do robô: fitz → pypdf → Tesseract em português a 300 dpi. Só sobe de nível
-se o texto ainda for insuficiente, e uma página que falha no OCR não descarta as outras. A versão do
-Tesseract aparece no Painel; no Docker (Ubuntu 22.04) é a 4.1, e no Windows o robô antigo usa a do instalador
-UB Mannheim. Erros do RPA guardam o print e o HTML da página em `/data/rpa_proc/anexos/` (rota
-`GET /api/rpa-proc/anexos/{execução}/{arquivo}`).
-
-Rotas: `GET /api/rpa-proc/status` · `PUT /config` · `POST /executar` · `POST /parar` ·
-`GET /execucoes` · `GET /execucoes/{id}/resultados` · `GET /eventos?desde=&execucao=&nivel=` ·
-`DELETE /cache?modo=`. Variáveis: veja a seção RPA Proc do `.env.example`.
-
-## Rotas
-
-Todas exigem o header `x-api-secret`, menos `/api/health`.
-O `{id}` aceita o id 1–9, o CNPJ do certificado ou o `profile_key`.
-
-| Método | Rota | O que faz |
-|---|---|---|
-| GET  | `/api/health` | Saúde + `versao` e `recursos` (o app avisa quando a API está desatualizada) |
-| GET  | `/api/logs` | Log técnico de tudo que roda na API (`?desde=&nivel=DEBUG\|INFO\|WARNING\|ERROR&modulo=&q=`). Também em `/data/logs/api.log` |
-| GET  | `/api/certificados` | Os 9 certificados |
-| GET  | `/api/sessions` | Status salvo de cada sessão (não abre a página) |
-| POST | `/api/sessions/status` | Verifica todas agora |
-| GET  | `/api/sessions/{id}` | Status salvo de uma sessão |
-| POST | `/api/sessions/{id}/status` | **session_status**: abre a página e diz se está ativa |
-| POST | `/api/sessions/{id}/cookies` | Recebe o login do app desktop (`cookies`, `origin`, `local_storage`, `session_storage`, `user_agent`, `titular_cnpj`) |
-| GET  | `/api/sessions/{id}/recebidas` | Lista *Recebidas* (`?atualizar=false` = última leitura, sem abrir a página) |
-| GET  | `/api/sessions/{id}/credenciais` | Sessão completa (cookies + storage) para o "Usar sessão" do app. Dá acesso à conta: só com o secret |
-| GET  | `/api/sessions/{id}/html` | HTML da última leitura (para ajustar os seletores) |
-| POST | `/api/cnpj/jobs` | **Fila:** coloca vários CNPJs/CPFs na fila de busca (`{"cnpjs": [...], "forcar": true, "cliente": "..."}`). Um job por documento |
-| POST | `/api/leituras` | **Buscar todos os CNPJs:** um job por certificado na fila, que relê a aba *Recebidas* inteira e atualiza o espelho (`{"sessoes": ["3", "8"]}`; sem `sessoes` = os 9) |
-| GET  | `/api/cnpj/jobs` | Fila em tempo real: contagem, rodando, na fila (com posição), concluídos. `?ids=a,b` devolve só esses |
-| GET  | `/api/cnpj/jobs/{job}` | Um job |
-| DELETE | `/api/cnpj/jobs/concluidos` | Tira os concluídos da lista da fila |
-| GET  | `/api/cnpjs` | **Espelho:** todos os CNPJs/CPFs das abas *Recebidas* de todos os certificados + os procurados e não encontrados. `?q=` filtra por CNPJ ou nome |
-| GET  | `/api/cnpj/{cnpj}` | Em qual certificado o CNPJ/CPF está (`?forcar=true` ignora o cache) |
-
-Exemplo de resposta da consulta:
+Resposta `201`:
 
 ```json
 {
-  "encontrado": true,
-  "completo": true,
-  "mensagem": "Está no certificado Audit Tecnologia (44.158.057/0001-99): a empresa se chama MULTICOLOR - INDUSTRIA E COMERCIO DE PIGMENTOS LTDA., a validade é 30/11/2026 e a situação atual é Ativa.",
-  "resultados": [{ "certificado": {"id": 8, "nome": "Audit Tecnologia"}, "empresa": "MULTICOLOR ...",
-                   "documento": "89.142.103/0001-08", "validade": "30/11/2026", "situacao": "Ativa" }],
-  "sessoes": { "total": 9, "ativas": ["..."], "inativas": [] }
+  "ok": true,
+  "token": "Qx3...",
+  "certificado": { "id": 8, "nome": "Audit Tecnologia", "cnpj": "44.158.057/0001-99", "sessoes": 5, "...": "..." },
+  "sessao": 3,
+  "cliente": "robo-dctfweb",
+  "inicio": "2026-11-11T17:06:00+00:00",
+  "expira_em": "2026-11-11T17:36:00+00:00",
+  "duracao_s": 1800,
+  "esperou_s": 0.0,
+  "url": "https://servicos.receitafederal.gov.br/",
+  "url_verificacao": "https://servicos.receitafederal.gov.br/servico/autorizacoes/minhas-autorizacoes",
+  "cookies": [{ "name": "...", "value": "...", "domain": "...", "path": "/", "expires": 0, "httpOnly": true, "secure": true, "sameSite": "Lax" }],
+  "origin": "https://servicos.receitafederal.gov.br",
+  "local_storage": { "...": "..." },
+  "session_storage": { "...": "..." },
+  "user_agent": "Mozilla/5.0 ..."
 }
 ```
 
+Sem sessão livre (ou a espera acabou): `409` com a situação do certificado, por exemplo
+`"Nenhuma sessão livre de Audit Tecnologia agora (0 livre(s), 3 ocupada(s), 2 inativa(s), 0 sem login, 1 esperando)"`.
+
+- **Os cookies vêm no formato do Playwright.** Dá para passar direto em `context.add_cookies(...)` ou em
+  `storage_state`.
+- **Restaure também o storage.** O `localStorage` e o `sessionStorage` são da `origin`. Sem eles, o portal (SPA)
+  manda para o login. Use o mesmo `user_agent`.
+
+### Outras rotas de reserva
+
+| Método | Rota | O que faz |
+|---|---|---|
+| POST | `/api/reservas/{token}/renovar` | Novo prazo a partir de agora: `{"duracao_s": 1800}` (sem corpo = o mesmo prazo do pedido) |
+| POST | `/api/reservas/{token}/concluir` | Devolve a sessão (veja os campos abaixo) |
+| GET  | `/api/reservas/{token}` | A reserva (com os cookies de novo) |
+| GET  | `/api/reservas` | Visão geral por certificado: contagem, reservas em andamento (sem token) e quem está esperando |
+
+Campos do `concluir` (todos opcionais):
+- `invalida: true` + `motivo`: a sessão não funcionou e vai para **inativa**.
+- `cookies`, `local_storage`, `session_storage`: os valores atualizados durante o uso. A API guarda para
+  quem pegar a sessão depois.
+
+Token desconhecido, já concluído ou vencido: `404`.
+
+### Exemplo (Python + Playwright)
+
+```python
+import json
+
+import requests
+from playwright.sync_api import sync_playwright
+
+API, H = "http://192.168.1.100:3068/api", {"x-api-secret": "<API_SECRET>"}
+
+r = requests.post(f"{API}/reservas", headers=H, timeout=200,
+                  json={"certificado": "audit", "cliente": "robo-dctfweb", "esperar_s": 120})
+r.raise_for_status()
+s = r.json()
+try:
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(user_agent=s["user_agent"], storage_state={
+            "cookies": s["cookies"],
+            "origins": [{"origin": s["origin"],
+                         "localStorage": [{"name": k, "value": v} for k, v in s["local_storage"].items()]}]})
+        ctx.add_init_script("""(d => { for (const [k, v] of Object.entries(d))
+            if (sessionStorage.getItem(k) === null) sessionStorage.setItem(k, v); })(%s)"""
+            % json.dumps(s["session_storage"]))
+        page = ctx.new_page()
+        page.goto(s["url"])
+        # ... a atividade (para coisas longas: POST /reservas/{token}/renovar de tempos em tempos)
+        browser.close()
+    requests.post(f"{API}/reservas/{s['token']}/concluir", headers=H, json={}, timeout=15)
+except Exception as e:
+    # Se foi a sessão que não funcionou (caiu no login), avise: ela vai para inativa
+    requests.post(f"{API}/reservas/{s['token']}/concluir", headers=H, timeout=15,
+                  json={"invalida": "login" in str(e).lower(), "motivo": str(e)[:200]})
+    raise
+```
+
+## Rotas de sessões
+
+Todas exigem o header `x-api-secret`, menos `/api/health`.
+- `{cert}`: id do certificado (1–9), o CNPJ dele ou o `profile_key`.
+- `{n}`: número da sessão (1 a `SESSOES_POR_CERTIFICADO`).
+
+| Método | Rota | O que faz |
+|---|---|---|
+| GET  | `/api/health` | Saúde + `versao`, `recursos` e `sessoes_por_certificado` (o app avisa quando a API está desatualizada) |
+| GET  | `/api/logs` | Log técnico de tudo que roda na API (`?desde=&nivel=DEBUG\|INFO\|WARNING\|ERROR&modulo=&q=`). Também em `/data/logs/api.log` |
+| GET  | `/api/certificados` | Os certificados (com quantas sessões cada um tem) |
+| GET  | `/api/sessions` | Todas as sessões, agrupadas por certificado, com `totais` e a contagem de cada certificado (não abre a página) |
+| POST | `/api/sessions/status` | Verifica agora todas as sessões com login que não estão ocupadas |
+| GET  | `/api/sessions/{cert}` | As sessões de um certificado + quem está esperando na fila dele |
+| POST | `/api/sessions/{cert}/status` | Verifica agora as sessões do certificado |
+| GET  | `/api/sessions/{cert}/{n}` | Uma sessão (status, motivo, reserva atual sem token, usos, última reserva) |
+| POST | `/api/sessions/{cert}/{n}/status` | Abre a página com a sessão e diz se está ativa. Ocupada: `409` |
+| POST | `/api/sessions/{cert}/{n}/cookies` | Recebe o login do app desktop (`cookies`, `origin`, `local_storage`, `session_storage`, `user_agent`, `titular_cnpj`). Ocupada: `409` |
+| POST | `/api/sessions/{cert}/{n}/liberar` | Tira a reserva de uma automação travada. A sessão é verificada antes de voltar |
+| DELETE | `/api/sessions/{cert}/{n}` | Apaga o login salvo (volta a "sem login"). Ocupada: `409` |
+| GET  | `/api/sessions/{cert}/{n}/credenciais` | Cookies + storage **sem reservar** (inspeção pelo time). Só com o `x-api-secret`. Automações devem usar `/api/reservas` |
+| GET  | `/api/sessions/{cert}/{n}/html` | HTML da última verificação (para ajustar os seletores) |
+
+**Mudou em relação à versão 2.x.** As rotas de sessão ganharam o `/{n}`. Saíram:
+- `/api/sessions/{id}/recebidas`;
+- `/api/cnpj/...`, `/api/cnpjs` e `/api/leituras`;
+- `/api/rpa-proc/...`.
+
+## Interface web
+
+A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no Docker.
+
+- **Entrada:** nome + `SECRET_LOGIN`, o mesmo do app. A conferência é feita no servidor.
+- **Sessão:** um cookie assinado e HttpOnly, válido por `WEB_SESSAO_HORAS`.
+  - Ações que mudam algo exigem também o header `X-Web` (proteção contra CSRF).
+  - 5 secrets errados seguidos no mesmo IP bloqueiam por 5 minutos.
+- **Sessões:** cada certificado com as suas sessões e o status de cada uma. Tem *Verificar* (sessão, certificado,
+  todas) e *Liberar*.
+- **Reservas:** o que está em uso, por qual automação, desde quando, quando vence, e quem está esperando.
+- **Logs:** o log técnico ao vivo.
+- **Só no app desktop:**
+  - o login (*Capturar sessão*), que precisa do Chrome com o certificado da máquina do usuário;
+  - o *Usar sessão*.
+- **Fechado para a web:** reservas e credenciais, que entregam cookies, nunca aceitam a sessão web.
+
+Arquivos: `app/web.py` (entrada e sessão) e `app/web/` (`index.html`, `app.js`, `estilo.css`, sem build).
+
 ## aplogs (monitoramento)
 
-Com `APLOGS_URL` e `APLOGS_KEY` no `.env`, a API se conecta à **aplogs** (central de logs e monitoramento,
-repo `Grupo-Studio/aplogs`, porta 3070) e aparece lá como **RPA Procurações Eletrônicas**. O módulo é
-`app/aplogs.py`. Sem as duas variáveis, nada é enviado.
+Com `APLOGS_URL` e `APLOGS_KEY` no `.env`, a API se conecta à **aplogs** (porta 3070) e aparece lá como
+**Sessões Receita (aplogin)** (`APLOGS_SERVICO=aplogin-sessoes-receita`). Sem as duas variáveis, nada é enviado.
 
 | A cada | O que vai |
 |---|---|
-| 5 s | Logs novos do log técnico (nível ≥ `APLOGS_NIVEL_LOG`, padrão INFO) e os jobs que mudaram: execuções do RPA Proc (com progresso por certificado) e leituras de certificado |
-| 30 s (`APLOGS_INTERVALO_S`) | Heartbeat com a **rotina do RPA Proc**, sessões ativas e fila de CNPJ; a fila `busca_cnpj`; os problemas atuais |
-| Ao salvar a configuração do RPA Proc | Heartbeat e problemas na hora (≤ 5 s). A mudança vai para os logs com quem mudou (nome do app ou da web) |
-| Ao desligar | Os logs que faltam e um heartbeat `parando` (a aplogs entende que foi desligamento, não queda) |
+| 5 s | Logs novos do log técnico (nível ≥ `APLOGS_NIVEL_LOG`) |
+| 30 s (`APLOGS_INTERVALO_S`) | Heartbeat com o resumo das sessões (livres, ocupadas, inativas, sem login), a situação de cada certificado, as reservas em andamento (sem token) e quem espera. Vai também a fila `reservas_sessoes` (esperando / ocupadas) e os problemas |
+| Ao desligar | Os logs que faltam e um heartbeat `parando` |
 
-- **Rotina no card da aplogs:** `rpa_proc.ligado`, `modo`, `janela`, `proxima_execucao`, `ultima_execucao`, mais
-  as sessões ativas. O detalhe do serviço (JSON do heartbeat) traz a rotina completa em `rpa_proc.rotina`
-  (intervalo, fases, certificados, validar Em Análise, proteger serviços, origem) e o resumo da última execução.
-  A rotina continua sendo configurada só no aplogin (app ou web): a aplogs só mostra e vigia.
-- **Problemas** (envio de estado: o que some é resolvido sozinho na aplogs):
-  - `sessao:<id>`: certificado inativo ou sem login (aviso).
-  - `rpa_proc:execucao`: a última execução falhou (erro).
-  - `rpa_proc:erros_itens`: a última execução terminou com itens com erro (aviso).
-  - Só com o RPA **ligado**, os problemas da rotina:
-    - `rpa_proc:agendador`: o laço que dispara as execuções parou há mais de 2 min (crítico).
-    - `rpa_proc:atrasada`: a janela está aberta e a execução agendada não começou depois do intervalo + 10 min (erro).
-    - `rpa_proc:sem_sessao`: certificados da rotina sem sessão ativa, que vão ser pulados (aviso).
-- **Status:** `degradado` quando nenhuma sessão está ativa, quando a última execução do RPA Proc falhou ou quando
-  a rotina tem problema de erro/crítico; `ok` no resto.
-- Mudanças de configuração, parada pedida e limpeza de cache vão para os logs (módulo `rpa_proc`) com quem fez.
-  Se a API parar de mandar heartbeat, a aplogs marca **offline** e abre um problema crítico.
-- Se a aplogs estiver fora, a API segue normal: os envios falham em silêncio (um aviso no log) e os logs vão
-  quando ela voltar, enquanto estiverem no buffer de memória.
-- `GET /api/health` mostra o estado da conexão em `aplogs`.
+- **Problemas:**
+  - `certificado:<id>` com severidade **erro**: o certificado não tem nenhuma sessão utilizável.
+  - `certificado:<id>` com severidade **aviso**: o certificado tem sessões inativas ou sem login.
+- **Status:** `degradado` quando algum certificado não tem nenhuma sessão utilizável.
+- **Atenção ao atualizar:** se o seu `.env` ainda tiver `APLOGS_SERVICO=rpa-procuracoes-eletronicas` (da versão
+  anterior), troque pelo novo nome, ou o serviço continua aparecendo com o nome antigo na aplogs.
 
 ## Subir com Docker
 
@@ -193,22 +244,24 @@ Edite o `API_SECRET` no `.env`. Depois:
 docker compose up -d --build
 ```
 
-A API sobe em `http://<host>:3068` (porta `API_PORT`). As sessões ficam no volume Docker
-`aplogin_receita-data` (`/data/sessions/<id>.json` e `/data/html/<id>.html`), fora do git. Elas sobrevivem a
-`docker compose up --build` e a `docker compose down`. **Só `docker compose down -v` apaga as sessões.**
+- **Onde fica:** a API sobe em `http://<host>:3068`. As sessões ficam no volume Docker `aplogin_receita-data`:
+  `/data/sessions/<certificado>/<sessão>.json` e `/data/html/<certificado>_<sessão>.html`.
+- **O que sobrevive:** as sessões e as reservas em andamento sobrevivem a `docker compose up --build` e a
+  `docker compose down`. A fila de espera fica em memória: são pedidos HTTP abertos.
+- **Migração:** a sessão salva pela versão anterior (`/data/sessions/<id>.json`) vira a **sessão 1** do certificado
+  na primeira subida.
 
-Para fazer uma cópia das sessões (a pasta `sessions_backup/` está no `.gitignore`):
+Para fazer uma cópia das sessões:
 
 ```bash
 docker compose cp receita-api:/data/sessions ./sessions_backup
 ```
 
-Variáveis: veja `.env.example` (cache da consulta, keepalive, paralelismo, timeout).
-
 ## Testes
 
-`tests/mock_receita.py` é uma réplica local da página: SPA com abas, `datatable-body-row/-cell`,
+`tests/mock_receita.py` é uma réplica local da página: SPA com abas, tabela `datatable-body-row`/`datatable-body-cell`,
 paginação gov.br e redirecionamento para o login sem sessão. Os testes rodam a API inteira contra ela:
+várias sessões, verificação, reservas, fila de espera, renovação, conclusão, vencimento e liberação.
 
 ```bash
 pip install -r requirements.txt pytest httpx
@@ -220,7 +273,7 @@ python -m pytest tests -q
 
 ## Se a Receita mudar a página
 
-Os seletores e a leitura da tabela estão em `app/autorizacoes.py`. O HTML de cada leitura
-fica em `GET /api/sessions/{id}/html`. Compare com o que o código espera:
-aba com o texto *Recebidas*, linhas `datatable-body-row` com células `datatable-body-cell`,
-botão de paginação "Página seguinte".
+- **Onde ajustar:** os seletores e a leitura da tabela estão em `app/autorizacoes.py`.
+- **O que comparar:** o HTML de cada verificação fica em `GET /api/sessions/{cert}/{n}/html`. O código espera:
+  - aba com o texto *Recebidas*;
+  - linhas `datatable-body-row` com células `datatable-body-cell`.

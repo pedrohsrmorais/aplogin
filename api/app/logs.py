@@ -1,17 +1,14 @@
 """
 logs.py
 =======
-Log técnico da API, para ver e depurar tudo que está rodando (sub-aba Logs do app).
+Log técnico da API, para ver e depurar tudo que está rodando (página Logs da web).
 
   - memória: os últimos MAX_MEMORIA registros de todos os módulos (GET /api/logs?desde=...)
   - arquivo: DATA_DIR/logs/api.log, com rotação (5 arquivos de 5 MB)
 
-Módulos: rpa_proc (passo a passo do RPA, em DEBUG), session_status (leituras das sessões),
-jobs (fila de buscas), api (rotas/arranque), uvicorn (servidor). O log de acesso HTTP do
-uvicorn fica de fora (o app consulta a API a cada 2 s e isso só faria barulho).
-
-Um registro pode trazer um anexo (print + HTML do navegador headless no momento de um erro):
-logger.warning("...", extra={"anexo": "<execução>/<arquivo>"}).
+Módulos: session_status (verificação das sessões), reservas (fila de sessões: reservar,
+renovar, concluir), api (rotas/arranque), uvicorn (servidor). O log de acesso HTTP do
+uvicorn fica de fora (o app consulta a API a cada poucos segundos e isso só faria barulho).
 """
 
 import logging
@@ -34,7 +31,7 @@ _configurado = False
 
 def _modulo(nome: str) -> str:
     raiz = nome.split(".")[0]
-    return {"session_status": "sessoes", "jobs": "fila", "uvicorn": "servidor"}.get(raiz, raiz)
+    return {"session_status": "sessoes", "uvicorn": "servidor"}.get(raiz, raiz)
 
 
 class MemoriaHandler(logging.Handler):
@@ -92,8 +89,6 @@ def configurar():
         raiz.addHandler(arquivo)
     except OSError as e:
         logging.getLogger("api").warning(f"Sem arquivo de log em {config.DATA_DIR / 'logs'}: {e}")
-    # Passo a passo do RPA Proc em DEBUG (na tela e no arquivo; o console fica em INFO)
-    logging.getLogger("rpa_proc").setLevel(logging.DEBUG)
     # O uvicorn tem console próprio: só soma os handlers de memória/arquivo (sem duplicar no console)
     for h in raiz.handlers:
         if h is memoria or isinstance(h, logging.handlers.RotatingFileHandler):

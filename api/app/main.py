@@ -72,11 +72,19 @@ async def lifespan(_app: FastAPI):
         await navegador.encerrar()
 
 
-VERSAO   = "2.6.0"
+VERSAO   = "2.7.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
 RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs", "web"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _ip_da_vps(request: Request, call_next):
+    """O app desktop e a web chamam a API pelo IP da VPS (http://192.168.1.xxx:3068): esse IP vai no
+    heartbeat da aplogs quando o APLOGS_IP não está no .env (dentro do Docker não dá para descobrir)."""
+    aplogs.anotar_host(request.headers.get("host"))
+    return await call_next(request)
 
 
 @app.exception_handler(HTTPException)

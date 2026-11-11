@@ -1,11 +1,17 @@
 # Sobe a API de sessões da Receita Federal.
 #   cp .env.example .env    (troque o API_SECRET e preencha o SECRET_LOGIN)
 #   docker compose up -d --build
+#   (com commit/branch no heartbeat da aplogs:
+#    GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build)
 #   docker compose logs -f receita-api
 #   Interface web: http://<IP da VM>:${API_PORT:-3068}/
 services:
   receita-api:
-    build: ./api
+    build:
+      context: ./api
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-}
+        GIT_BRANCH: ${GIT_BRANCH:-}
     container_name: receita-api
     restart: unless-stopped
     init: true

@@ -2,6 +2,12 @@
 # A imagem do Playwright já traz o Chromium e as libs do sistema que ele precisa.
 FROM mcr.microsoft.com/playwright/python:v1.48.0-jammy
 
+# Commit/branch que estão rodando (vão no heartbeat da aplogs). O compose passa no build:
+#   GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build
+ARG GIT_COMMIT=""
+ARG GIT_BRANCH=""
+ENV GIT_COMMIT=$GIT_COMMIT GIT_BRANCH=$GIT_BRANCH
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=America/Sao_Paulo \

@@ -92,6 +92,10 @@ async def verificar(session_id: int, max_idade_s: int = 0, desde_ts: float | Non
             "check_url":      leitura.url,
             "check_paginas":  leitura.paginas,
         })
+        if leitura.estado == "ok":
+            # completa: True = todas as situações lidas pelo filtro; None = só a lista sem filtro (≤ 100)
+            atual["leitura_completa"] = leitura.completa
+            atual["leitura_por_situacao"] = leitura.por_situacao
         if leitura.estado == "erro":
             # Falha nossa (rede, navegador): não condena a sessão, só registra
             atual["ultimo_erro"] = leitura.detalhe
@@ -116,7 +120,9 @@ async def verificar(session_id: int, max_idade_s: int = 0, desde_ts: float | Non
 
         cert = certificados.obter(session_id) or {}
         logger.info(f"[session {session_id} {cert.get('nome', '')}] {atual['status']}"
-                    + (f" | {len(leitura.recebidas)} recebidas em {leitura.paginas} página(s)" if ativa
+                    + (f" | {len(leitura.recebidas)} recebidas em {leitura.paginas} página(s)"
+                       + {True: " (todas as situações)", False: " (leitura por situação INCOMPLETA)",
+                          None: " (lista sem filtro: no máximo as últimas 100)"}[leitura.completa] if ativa
                        else f" | {atual.get('motivo')}"))
         return atual
 

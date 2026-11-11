@@ -13,9 +13,16 @@ paginação gov.br), com alternativas genéricas (role=tab/row/cell, table/tr/td
 e leitura das colunas pelo cabeçalho OU pelo formato do conteúdo (CNPJ, data).
 Se a Receita mudar a página, o HTML lido fica em DATA_DIR/html/<id>.html
 (GET /api/sessions/<id>/html) para ajustar os seletores daqui.
+
+LIMITE DE 100: sem filtro, o portal mostra só "as últimas 100 autorizações" ("Use o filtro
+para buscar mais"). Ler a lista sem filtro, com qualquer paginação, nunca passa de 100. Por
+isso, depois da leitura sem filtro, a leitura completa (LEITURA_COMPLETA=1) filtra a aba
+Recebidas por CADA Situação, como o rpa_proc_eletronica faz — Exibir 100, todas as
+páginas — e junta tudo. Os seletores do filtro/paginação são os do RPA (rpa_proc/portal.py).
 """
 
 import asyncio
+import logging
 import re
 import time
 import unicodedata
@@ -25,6 +32,8 @@ from urllib.parse import urlparse
 
 from . import config
 from .certificados import formatar_documento, so_digitos
+
+logger = logging.getLogger("autorizacoes")
 
 RE_RECEBIDAS = re.compile(r"Recebidas", re.I)
 RE_DOC       = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|\b\d{14}\b|\b\d{11}\b")
@@ -37,6 +46,11 @@ ESPERA_TABELA_S = 20   # depois de clicar em "Recebidas"
 ESPERA_PAGINA_S = 10   # depois de clicar em "próxima página"
 
 
+ROTULOS_SEM_FILTRO = re.compile(r"^\s*(todas?|todos|selecione.*)\s*$", re.I)
+# Situações do filtro do portal (se não der para ler as opções do ng-select na hora)
+SITUACOES_FILTRO = ("Em Análise", "Ativa", "Aprovada", "Cancelada", "Rejeitada", "Expirada")
+
+
 @dataclass
 class Leitura:
     estado: str                      # ok | login | sem_aba | erro
@@ -46,6 +60,8 @@ class Leitura:
     paginas: int = 0
     titular_cnpj: str | None = None
     html: str = ""
+    completa: bool | None = None     # True = leu todas as situações; False = parcial; None = sem filtro (≤ 100)
+    por_situacao: dict = field(default_factory=dict)   # situação → {"total": do contador, "lidos": lidos}
 
 
 # ── JS executado na página ────────────────────────────────────────────────────
@@ -59,17 +75,18 @@ const visivel = el => {
 const limpa = t => (t || '').replace(/\\s+/g, ' ').trim();
 """
 
-JS_EXTRAIR = "() => {" + _JS_VISIVEL + """
+JS_EXTRAIR = "(raiz) => {" + _JS_VISIVEL + """
+  const base = (raiz && document.querySelector(raiz)) || document;
   const textoCelula = c => {
     const comTitulo = c.querySelector('span[title], div[title]');
     const titulo = comTitulo ? limpa(comTitulo.getAttribute('title')) : '';
     const txt = limpa(c.innerText);
     return titulo && titulo.length >= txt.length ? titulo : txt;
   };
-  const cabecalho = [...document.querySelectorAll('datatable-header-cell, [role="columnheader"], thead th')]
+  const cabecalho = [...base.querySelectorAll('datatable-header-cell, [role="columnheader"], thead th')]
     .filter(visivel).map(h => limpa(h.innerText));
   const linhas = [], vistas = new Set();
-  for (const row of document.querySelectorAll('datatable-body-row, [role="row"], tbody tr')) {
+  for (const row of base.querySelectorAll('datatable-body-row, [role="row"], tbody tr')) {
     if (!visivel(row)) continue;
     const todas = [...row.querySelectorAll('datatable-body-cell, [role="cell"], [role="gridcell"], td')];
     const celulas = todas.filter(c => !todas.some(o => o !== c && o.contains(c)));   // sem aninhadas
@@ -299,8 +316,102 @@ async def ler_recebidas(page) -> Leitura:
         else:
             break   # a tabela não mudou: era a última página
 
-    return Leitura("ok", page.url, recebidas=list(registros.values()), paginas=paginas,
-                   titular_cnpj=titular, html=await _html(page))
+    leitura = Leitura("ok", page.url, recebidas=list(registros.values()), paginas=paginas, titular_cnpj=titular)
+    if config.LEITURA_COMPLETA:
+        await _completar_por_situacao(page, leitura, registros)
+    leitura.html = await _html(page)
+    return leitura
+
+
+# ── Leitura completa (passa do limite de 100 da lista sem filtro) ─────────────
+
+async def _opcoes_situacao(page, sc) -> list[str]:
+    """Rótulos do ng-select de Situação (sem 'Todas'/'Selecione'). Se não der para ler,
+    usa SITUACOES_FILTRO."""
+    rotulos = []
+    try:
+        sel = sc.locator("#filtro-situacao-recebidas")
+        await sel.scroll_into_view_if_needed()
+        await sel.locator(".ng-select-container").first.click()
+        painel = page.locator("ng-dropdown-panel")
+        await painel.first.wait_for(state="visible", timeout=4000)
+        opcoes = painel.first.locator(".ng-option")
+        if not await opcoes.count():
+            opcoes = painel.first.locator(":scope > div, :scope > * > div")
+        for t in await opcoes.all_inner_texts():
+            t = " ".join(t.split())
+            if t and not ROTULOS_SEM_FILTRO.match(t) and t not in rotulos:
+                rotulos.append(t)
+        await page.keyboard.press("Escape")
+        if await painel.count():                   # alguns ng-select não fecham com Escape
+            await sel.locator(".ng-select-container").first.click()
+    except Exception as e:
+        logger.debug(f"opções do filtro de Situação não lidas ({e}); usando a lista padrão")
+    return rotulos or list(SITUACOES_FILTRO)
+
+
+async def _completar_por_situacao(page, leitura: Leitura, registros: dict):
+    """Filtra a aba Recebidas por cada Situação (100 por página, todas as páginas) e soma ao
+    que a leitura sem filtro já trouxe. Sem os controles do filtro, deixa a leitura como está."""
+    from .rpa_proc import portal      # import tardio: o portal importa eh_login deste módulo
+
+    sc = portal.escopo(page)
+    try:
+        if not await sc.count() or not await sc.locator("#botao-mostrar-filtros-recebidas").count():
+            return
+    except Exception:
+        return
+    inicio = time.monotonic()
+    completa = True
+    try:
+        await portal.abrir_filtros(sc)
+        situacoes = await _opcoes_situacao(page, sc)
+        for situacao in situacoes:
+            try:
+                await portal.selecionar_situacao(page, sc, situacao)
+            except Exception:
+                logger.debug(f"situação '{situacao}' não existe no filtro — pulada")
+                continue
+            _de, _ate, total = await portal.aplicar_filtro(sc)
+            vistos = set()
+            if total:
+                await portal.setar_itens_por_pagina(page, sc, 100)
+            pagina = 0
+            while total:
+                pagina += 1
+                leitura.paginas += 1
+                dados = await page.evaluate(JS_EXTRAIR, "app-tabela-recebidas")
+                for r in interpretar(dados["cabecalho"], dados["linhas"]):
+                    r["situacao"] = r["situacao"] or situacao
+                    chave = (r["documento_digitos"], r["validade"], r["situacao"], r["nome"])
+                    vistos.add(chave)
+                    registros.setdefault(chave, r)
+                _de, ate, tot = await portal.ler_indices(sc)
+                # O contador "X-Y de TOTAL" manda: se ainda falta, tenta avançar mesmo que o botão
+                # pareça desabilitado (seletores do botão mudam mais que o contador).
+                ha_mais = await portal.ha_proxima_pagina(sc) or (tot and ate < tot)
+                if pagina >= config.MAX_PAGINAS or not ha_mais:
+                    break
+                try:
+                    if not await portal.avancar_pagina(page, sc):
+                        break
+                except Exception as e:
+                    logger.warning(f"leitura por situação '{situacao}': não avançou da página {pagina}: {e}")
+                    break
+            leitura.por_situacao[situacao] = {"total": total, "lidos": len(vistos)}
+            if len(vistos) < total:
+                completa = False
+                logger.warning(f"leitura por situação '{situacao}': {len(vistos)} de {total} lidos "
+                               f"(parou na página {pagina})")
+    except Exception as e:
+        completa = False
+        leitura.detalhe = f"leitura por situação incompleta: {e}"
+        logger.warning(f"leitura por situação interrompida: {e}")
+    leitura.recebidas = list(registros.values())
+    leitura.completa = completa
+    resumo = ", ".join(f"{k}: {v['lidos']}/{v['total']}" for k, v in leitura.por_situacao.items())
+    logger.info(f"leitura completa por situação: {len(leitura.recebidas)} autorizações ({resumo}) "
+                f"em {time.monotonic() - inicio:.0f}s" + ("" if completa else " — INCOMPLETA"))
 
 
 async def _html(page) -> str:

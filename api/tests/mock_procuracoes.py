@@ -12,6 +12,10 @@ Eletrônica usa, para testar o RPA Proc do aplogin sem a Receita:
   - Validar → Confirmar (#botao-confirmar-acao-validar) → POST /api/validar/<doc> (vira Ativa)
   - armadilhas: botão 'Representar' ANTES do 'Visualizar' nas Ativas; PDF sem texto; CPF em análise
   - sem o cookie sessao=valida → /login
+  - MOCK_LIMITE_SEM_FILTRO=N: sem filtro de Situação a lista mostra só as últimas N, como o portal
+    ("Abaixo estão as últimas 100 autorizações. Use o filtro para buscar mais.")
+  - MOCK_EXTRA=N: mais N procurações Expiradas geradas (para passar do limite e paginar)
+  - MOCK_PAGINA_MAX=N: linhas por página no máximo (padrão 3)
 
 Uso: python mock_procuracoes.py 8766
 GET /api/_log mostra validações e cliques em 'Representar' (para os testes conferirem).
@@ -24,7 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 COOKIE_OK = "sessao=valida"
-PAGINA_MAX = 3
+PAGINA_MAX = int(os.getenv("MOCK_PAGINA_MAX", "3"))
+LIMITE_SEM_FILTRO = int(os.getenv("MOCK_LIMITE_SEM_FILTRO", "0"))      # 0 = sem limite
 TODOS = ("Todos os serviços existentes e os que vierem a permitir autorização de acesso, para todos os fins "
          "de representação legal, inclusive confissão de débitos, durante o período de validade da autorização.")
 PARCIAIS = ["Acessar o sistema DCTFWeb", "Processos Digitais", "Situação Fiscal do Contribuinte",
@@ -54,7 +59,12 @@ def _itens():
     ] + ([   # MOCK_OCR=1: procuração escaneada (o texto só existe como imagem → precisa de OCR)
         {"nome": "IOTA ESCANEADA LTDA", "doc": "88.888.888/0001-88", "validade": "15/10/2029", "situacao": "Ativa",
          "servicos": "escaneado", "rodape": "SANTA MARIA, 3 de Abril de 2026."},
-    ] if os.getenv("MOCK_OCR") == "1" else [])
+    ] if os.getenv("MOCK_OCR") == "1" else []) + [
+        {"nome": f"EXTRA {i:03d} LTDA", "doc": f"90.{i:03d}.000/0001-{i % 100:02d}", "validade": "01/01/2025",
+         "situacao": "Expirada", "servicos": "todos", "cancelamento": "Expirada por decurso do prazo",
+         "rodape": "CURITIBA, 1 de Janeiro de 2024."}
+        for i in range(int(os.getenv("MOCK_EXTRA", "0")))
+    ]
 
 
 ESTADO = {"itens": _itens(), "validacoes": [], "representar": 0}
@@ -110,7 +120,7 @@ ng-dropdown-panel div{padding:4px;cursor:pointer} .br-modal{position:fixed;top:4
 </app-tabela-recebidas>
 <div id="modal"></div>
 <script>
-let itens = [], situacao = 'Todas', porPagina = 10, pagina = 0, MAX = %(max)s;
+let itens = [], situacao = 'Todas', porPagina = 10, pagina = 0, MAX = %(max)s, LIMITE = %(limite)s;
 const TODOS = %(todos)s, PARCIAIS = %(parciais)s;
 function aba(n) { tc.className = n === 'concedidas' ? '' : 'oculto'; tr.className = n === 'recebidas' ? '' : 'oculto'; if (n === 'recebidas') carregar(); }
 function filtros() { const b = document.getElementById('botao-mostrar-filtros-recebidas');
@@ -126,7 +136,9 @@ function fechar() { document.querySelectorAll('ng-dropdown-panel').forEach(p => 
 async function carregar() { itens = await (await fetch('/api/recebidas')).json(); render(); }
 function filtrar() { pagina = 0; tr.querySelector('#corpo').innerHTML = ''; ind.textContent = 'carregando';
   setTimeout(async () => { itens = await (await fetch('/api/recebidas')).json(); render(); }, 400); }
-function lista() { return itens.filter(i => situacao === 'Todas' || i.situacao === situacao); }
+function lista() {
+  if (situacao === 'Todas') return LIMITE ? itens.slice(-LIMITE) : itens;   // sem filtro: só as últimas LIMITE
+  return itens.filter(i => i.situacao === situacao); }
 function render() {
   const l = lista(), tam = Math.min(porPagina, MAX), ini = pagina * tam, pag = l.slice(ini, ini + tam);
   tr.querySelector('#corpo').innerHTML = pag.map(i => `
@@ -189,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._logado():
             return self._enviar(302, "", extra={"Location": "/login"})
         if caminho.startswith("/servico/autorizacoes"):
-            return self._enviar(200, PAGINA % {"max": PAGINA_MAX, "todos": json.dumps(TODOS),
+            return self._enviar(200, PAGINA % {"max": PAGINA_MAX, "limite": LIMITE_SEM_FILTRO, "todos": json.dumps(TODOS),
                                                "parciais": json.dumps(PARCIAIS)})
         if caminho == "/api/recebidas":
             return self._enviar(200, json.dumps(ESTADO["itens"]), "application/json")

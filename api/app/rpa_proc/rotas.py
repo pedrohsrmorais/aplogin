@@ -10,6 +10,12 @@ Rotas do RPA Proc (/api/rpa-proc/...). Todas exigem o x-api-secret.
   GET    /api/rpa-proc/execucoes                 histórico de execuções
   GET    /api/rpa-proc/execucoes/{id}            uma execução
   GET    /api/rpa-proc/execucoes/{id}/resultados cada procuração processada (dados + ação no banco)
+  POST   /api/rpa-proc/execucoes/{id}/gravar     SIMULAÇÃO → banco: grava os itens escolhidos
+                                                 (confirmar=false = só a prévia)
+  GET    /api/rpa-proc/desfazer                  diários de desfazer (execuções em produção e gravações à mão)
+  GET    /api/rpa-proc/desfazer/{id}             as gravações de um diário (antes / depois / desfeita)
+  POST   /api/rpa-proc/desfazer/{id}             desfaz (todas ou só "itens"; confirmar=false = só a prévia)
+  GET    /api/rpa-proc/desfazer/{id}/sql         script SQL de desfazer (para rodar no Supabase sem o aplogin)
   GET    /api/rpa-proc/eventos?desde=&execucao=&nivel=   linha do tempo (para acompanhar ao vivo)
   GET    /api/rpa-proc/anexos/{exec}/{arquivo}   print/HTML do navegador no momento de um erro
   DELETE /api/rpa-proc/cache?modo=simulacao      esquece o que já foi processado (re-processa tudo)
@@ -18,11 +24,11 @@ Rotas do RPA Proc (/api/rpa-proc/...). Todas exigem o x-api-secret.
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from .. import aplogs
-from . import agendador, depuracao, registro
+from . import agendador, aplicar, depuracao, diario, registro
 
 router = APIRouter(prefix="/api/rpa-proc", tags=["rpa_proc"])
 
@@ -102,7 +108,63 @@ async def execucao(exec_id: str):
 
 @router.get("/execucoes/{exec_id}/resultados")
 async def resultados(exec_id: str):
-    return {"ok": True, "resultados": registro.resultados(exec_id)}
+    """Cada procuração processada. "idx" é o número do item (usado no gravar) e "aplicado" diz se um
+    item da simulação já foi gravado à mão."""
+    aplicados = registro.aplicados(exec_id)
+    lista = [{**r, "idx": i, "aplicado": aplicados.get(str(i))} for i, r in enumerate(registro.resultados(exec_id))]
+    return {"ok": True, "resultados": lista}
+
+
+class PedidoGravar(BaseModel):
+    itens: list[int]                 # "idx" dos resultados
+    confirmar: bool = False          # False = só a prévia (nada é gravado)
+    forcar: bool = False             # grava mesmo se a linha mudou no banco depois da simulação
+    usuario: str | None = None
+
+
+@router.post("/execucoes/{exec_id}/gravar")
+async def gravar(exec_id: str, p: PedidoGravar, request: Request):
+    try:
+        r = await aplicar.gravar_selecionados(exec_id, p.itens, p.confirmar, p.forcar, _quem(request, p.usuario))
+    except aplicar.Recusado as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True, **r}
+
+
+@router.get("/desfazer")
+async def diarios(limite: int = 200):
+    return {"ok": True, "diarios": diario.listar(limite)}
+
+
+@router.get("/desfazer/{diario_id}")
+async def um_diario(diario_id: str):
+    info = diario.obter(diario_id)
+    if not info:
+        raise HTTPException(404, "diário de desfazer não encontrado")
+    return {"ok": True, "diario": info, "entradas": diario.entradas(diario_id)}
+
+
+class PedidoDesfazer(BaseModel):
+    itens: list[int] | None = None   # números das gravações ("n"); vazio = todas
+    confirmar: bool = False          # False = só a prévia (nada muda no banco)
+    usuario: str | None = None
+
+
+@router.post("/desfazer/{diario_id}")
+async def desfazer(diario_id: str, p: PedidoDesfazer, request: Request):
+    try:
+        r = await aplicar.desfazer(diario_id, p.itens, p.confirmar, _quem(request, p.usuario))
+    except aplicar.Recusado as e:
+        raise HTTPException(409, str(e))
+    return {"ok": True, **r}
+
+
+@router.get("/desfazer/{diario_id}/sql")
+async def desfazer_sql(diario_id: str):
+    if not diario.obter(diario_id):
+        raise HTTPException(404, "diário de desfazer não encontrado")
+    return PlainTextResponse(diario.sql(diario_id), headers={
+        "Content-Disposition": f'attachment; filename="desfazer_{diario_id}.sql"'})
 
 
 @router.get("/eventos")

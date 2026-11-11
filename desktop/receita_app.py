@@ -527,7 +527,8 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 # ── Interface ─────────────────────────────────────────────────────────────────
 
 PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA, ABA_RPA]
-RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc", "logs"}
+RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "rpa_proc_desfazer",
+                        "rpa_proc_gravar_simulacao"}
 
 
 def saudacao(nome: str) -> str:
@@ -768,7 +769,7 @@ class App(PaginaRpaProc, ctk.CTk):
                 self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color="#d68910")
                 messagebox.showwarning("API desatualizada", (
                     f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
-                    "Na VM, na pasta do projeto, rode:\n    git pull origin Receita\n    docker compose up -d --build"))
+                    "Na VM, na pasta do projeto, rode:\n    git pull origin portal-receita\n    docker compose up -d --build"))
             else:
                 self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}",
                                          text_color=COR_ATIVA)

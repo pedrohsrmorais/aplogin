@@ -8,7 +8,10 @@ Sub-abas:
               horário, intervalo, fases, certificados; estado atual; Executar agora / Parar
   Execuções   histórico (contadores de cada execução); duplo clique abre Eventos/Resultados dela
   Eventos     TUDO que rolou / está rolando, ao vivo (filtro por execução e nível)
-  Resultados  cada procuração processada: dados extraídos e o que foi (ou seria) gravado no banco
+  Resultados  cada procuração processada: dados extraídos e o que foi (ou seria) gravado no banco.
+              Numa SIMULAÇÃO, "Gravar selecionados no banco..." grava os itens escolhidos (com prévia)
+  Desfazer    cada gravação no banco (execuções em produção e gravações à mão), como era antes e
+              como ficou; desfaz todas ou só as escolhidas (com prévia) e salva o SQL de desfazer
   Logs        log técnico de TUDO que roda na API (RPA passo a passo, banco, sessões, fila), com o erro
               completo e o print/HTML do navegador headless no momento de cada erro
 
@@ -23,7 +26,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-SUBABAS = ["Painel", "Execuções", "Eventos", "Resultados", "Logs"]
+SUBABAS = ["Painel", "Execuções", "Eventos", "Resultados", "Desfazer", "Logs"]
 NIVEIS_LOG = {"tudo (debug)": "DEBUG", "info e acima": "INFO", "avisos e erros": "WARNING", "só erros": "ERROR"}
 ORDEM_LOG = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 MAX_LOGS_TELA = 10000
@@ -101,7 +104,7 @@ class PaginaRpaProc:
         self._rpa_paginas = {}
         for nome, montar in (("Painel", self._rpa_montar_painel), ("Execuções", self._rpa_montar_execucoes),
                              ("Eventos", self._rpa_montar_eventos), ("Resultados", self._rpa_montar_resultados),
-                             ("Logs", self._rpa_montar_logs)):
+                             ("Desfazer", self._rpa_montar_desfazer), ("Logs", self._rpa_montar_logs)):
             f = ctk.CTkFrame(corpo, fg_color="transparent")
             f.grid(row=0, column=0, sticky="nsew")
             montar(f)
@@ -249,6 +252,10 @@ class PaginaRpaProc:
         self._rpa_res_info.pack(side="left", padx=10)
         ctk.CTkButton(barra, text="↻", width=40, command=lambda: self._rpa_carregar_resultados(
             self._rpa_res_exec.get())).pack(side="right")
+        self._rpa_btn_gravar = ctk.CTkButton(barra, text="Gravar selecionados no banco...", width=220,
+                                             fg_color=COR_VERDE, hover_color="#24804a", state="disabled",
+                                             command=self._rpa_gravar_selecionados)
+        self._rpa_btn_gravar.pack(side="right", padx=6)
         self._rpa_tab_res = self._tabela(f, [
             ("cert", "Certificado", 120), ("fase", "Fase", 85), ("doc", "Documento", 140), ("nome", "Empresa", 230),
             ("validade", "Validade", 85), ("servicos", "Serviços", 170), ("data", "Data proc.", 90),
@@ -267,6 +274,8 @@ class PaginaRpaProc:
             self._rpa_carregar_execucoes()
         elif nome == "Resultados" and not self._rpa_res_exec.get() and self._rpa["execucoes"]:
             self._rpa_carregar_resultados(self._rpa["execucoes"][0]["id"])
+        elif nome == "Desfazer":
+            self._rpa_carregar_diarios()
         elif nome == "Logs":
             self._rpa_tick(agendar=False)
 
@@ -569,6 +578,9 @@ class PaginaRpaProc:
                         r["acao"], r["acao"])
                 if r.get("protegido"):
                     acao += " · serviços preservados"
+                aplicado = r.get("aplicado") or {}
+                if aplicado.get("ok"):
+                    acao = f"✓ GRAVADO à mão por {aplicado.get('por') or '?'} ({_data(aplicado.get('ts'))}) · " + acao
                 tag = ("ruim" if r.get("erro") else "ok" if r["acao"] == "igual" or r.get("gravado")
                        else "aviso" if r["acao"] == "atualizar" else "simulacao")
                 t.insert("", "end", iid=str(i), tags=(tag,), values=(
@@ -579,6 +591,9 @@ class PaginaRpaProc:
                 acoes[r["acao"]] = acoes.get(r["acao"], 0) + 1
             self._rpa_res_info.configure(text=f"{len(lista)} procuração(ões) · " +
                                          " · ".join(f"{k}: {v}" for k, v in sorted(acoes.items())))
+            simulacao = bool(lista) and all(r.get("modo") == "simulacao" for r in lista)
+            self._rpa_btn_gravar.configure(state="normal" if simulacao else "disabled",
+                                           fg_color=COR_VERDE if simulacao else ("gray70", "gray30"))
         self.em_thread(lambda: self.api._req("GET", f"/rpa-proc/execucoes/{exec_id}/resultados", timeout=30), fim)
 
     def _rpa_detalhe_resultado(self):
@@ -592,6 +607,207 @@ class PaginaRpaProc:
                  + json.dumps(r.get("linha"), ensure_ascii=False, indent=1))
         self._rpa_res_detalhe.delete("1.0", "end")
         self._rpa_res_detalhe.insert("1.0", texto)
+
+    # ── simulação → banco ("ok, então faça isso") ────────────────────────────
+
+    def _rpa_gravar_selecionados(self):
+        exec_id = self._rpa_res_exec.get()
+        itens = [self._rpa_resultados[int(i)]["idx"] for i in self._rpa_tab_res.selection()]
+        if not itens:
+            return messagebox.showinfo("Gravar no banco", "Selecione na tabela os itens da simulação que quer gravar "
+                                       "(Ctrl ou Shift para vários).")
+        self.status(f"Conferindo {len(itens)} item(ns) com o banco (prévia, nada é gravado)...")
+        caminho = f"/rpa-proc/execucoes/{exec_id}/gravar"
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro na prévia: {erro}")
+                return messagebox.showerror("Gravar no banco", str(erro))
+            self.status("Prévia pronta: confira e confirme.")
+            DialogPreviaGravar(self, exec_id, res, lambda forcar: self._rpa_confirmar_gravar(caminho, itens, forcar, exec_id))
+        self.em_thread(lambda: self.api._req("POST", caminho, json={"itens": itens}, timeout=120), fim)
+
+    def _rpa_confirmar_gravar(self, caminho: str, itens: list[int], forcar: bool, exec_id: str):
+        self.status(f"Gravando no banco ({len(itens)} item(ns) escolhido(s))...")
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro ao gravar: {erro}")
+                return messagebox.showerror("Gravar no banco", str(erro))
+            k = res["contagem"]
+            msg = (f"Gravado(s): {k.get('gravado', 0)}"
+                   + (f"\nPulado(s) por conflito: {k['conflito']}" if k.get("conflito") else "")
+                   + (f"\nJá gravado(s) antes: {k['ja_gravado']}" if k.get("ja_gravado") else "")
+                   + (f"\nIgual(is) ao banco (nada a fazer): {k['igual']}" if k.get("igual") else "")
+                   + (f"\nCom erro: {k['erro']}" if k.get("erro") else ""))
+            if res.get("diario"):
+                msg += f"\n\nPara voltar atrás: sub-aba Desfazer, diário {res['diario']}."
+            self.status(msg.replace("\n", " · "))
+            messagebox.showinfo("Gravar no banco", msg)
+            self._rpa_carregar_resultados(exec_id)
+        self.em_thread(lambda: self.api._req("POST", caminho, timeout=300, json={
+            "itens": itens, "confirmar": True, "forcar": forcar, "usuario": f"{self._usuario} (app)"}), fim)
+
+    # ── desfazer ─────────────────────────────────────────────────────────────
+
+    def _rpa_montar_desfazer(self, f):
+        barra = ctk.CTkFrame(f, fg_color="transparent")
+        barra.pack(fill="x")
+        ctk.CTkLabel(barra, text="Toda gravação no banco fica aqui: como a linha era antes e como ficou. "
+                                 "Escolha um diário para ver e desfazer.", text_color="gray60").pack(side="left")
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self._rpa_carregar_diarios).pack(side="right")
+        self._rpa_tab_diarios = self._tabela(f, [
+            ("id", "Diário", 190), ("tipo", "O quê", 190), ("criado", "Quando", 120), ("por", "Quem", 160),
+            ("grav", "Gravações", 80), ("ins", "Inseridas", 75), ("atu", "Atualizadas", 85),
+            ("desf", "Desfeitas", 75), ("falhas", "Falhas", 60)])
+        self._rpa_tab_diarios.configure(height=6, selectmode="browse")
+        self._rpa_tab_diarios.bind("<<TreeviewSelect>>", lambda _e: self._rpa_carregar_entradas())
+        acoes = ctk.CTkFrame(f, fg_color="transparent")
+        acoes.pack(fill="x", pady=(8, 0))
+        self._rpa_desf_info = ctk.CTkLabel(acoes, text="", text_color="gray60")
+        self._rpa_desf_info.pack(side="left")
+        ctk.CTkButton(acoes, text="Salvar SQL de desfazer...", width=180, fg_color="gray40", hover_color="gray30",
+                      command=self._rpa_salvar_sql).pack(side="right")
+        ctk.CTkButton(acoes, text="Desfazer tudo...", width=140, fg_color=COR_VERMELHO, hover_color="#922b21",
+                      command=lambda: self._rpa_desfazer(todas=True)).pack(side="right", padx=6)
+        ctk.CTkButton(acoes, text="Desfazer selecionadas...", width=170, fg_color=COR_LARANJA, hover_color="#a8650a",
+                      command=lambda: self._rpa_desfazer(todas=False)).pack(side="right")
+        self._rpa_tab_entradas = self._tabela(f, [
+            ("n", "#", 45), ("acao", "O que fez", 120), ("doc", "Documento", 140), ("nome", "Empresa", 230),
+            ("sessao", "Certificado (sessão)", 150), ("validade", "Validade", 85), ("campos", "Campos que mudaram", 260),
+            ("desfeita", "Desfeita?", 200)])
+        self._rpa_tab_entradas.bind("<<TreeviewSelect>>", lambda _e: self._rpa_detalhe_entrada())
+        self._rpa_desf_detalhe = ctk.CTkTextbox(f, height=150, font=ctk.CTkFont(family="Consolas", size=12))
+        self._rpa_desf_detalhe.pack(fill="x", pady=(6, 0))
+        self._rpa_entradas = []
+
+    def _rpa_carregar_diarios(self):
+        def fim(res, erro):
+            if erro:
+                return self._rpa_desf_info.configure(text=f"Erro: {erro}")
+            t = self._rpa_tab_diarios
+            sel = t.selection()
+            t.delete(*t.get_children())
+            for d in res["diarios"]:
+                tipo = ("execução em produção" if d["tipo"] == "execucao"
+                        else f"gravado à mão (simulação {d.get('simulacao') or '?'})")
+                tag = "neutro" if not d["pendentes_desfazer"] else ("aviso" if d["desfeitas"] else "acao")
+                t.insert("", "end", iid=d["id"], tags=(tag,), values=(
+                    d["id"], tipo, _data(d["criado_em"]), d.get("por") or "", d["gravacoes"], d["inseridas"],
+                    d["atualizadas"], d["desfeitas"], d["falhas"]))
+            if sel and t.exists(sel[0]):
+                t.selection_set(sel[0])
+            self._rpa_desf_info.configure(text=f"{len(res['diarios'])} diário(s)")
+        self.em_thread(lambda: self.api._req("GET", "/rpa-proc/desfazer", timeout=30), fim)
+
+    def _rpa_diario_atual(self) -> str | None:
+        sel = self._rpa_tab_diarios.selection()
+        return sel[0] if sel else None
+
+    def _rpa_carregar_entradas(self):
+        diario_id = self._rpa_diario_atual()
+        if not diario_id:
+            return
+
+        def fim(res, erro):
+            if erro:
+                return self._rpa_desf_info.configure(text=f"Erro: {erro}")
+            self._rpa_entradas = res["entradas"]
+            t = self._rpa_tab_entradas
+            t.delete(*t.get_children())
+            for e in res["entradas"]:
+                ch = e["chave"]
+                desf = e.get("desfeito") or {}
+                if desf.get("resultado") == "ok":
+                    texto_desf, tag = f"✓ desfeita por {desf.get('por') or '?'} ({_data(desf.get('ts'))})", "neutro"
+                elif desf:
+                    texto_desf, tag = f"tentativa: {desf.get('resultado')}", "aviso"
+                elif e["gravado"] is False:
+                    texto_desf, tag = f"não gravou: {e.get('erro')}", "ruim"
+                else:
+                    texto_desf, tag = "", "acao"
+                acao = {"inseriu": "inseriu (nova)", "atualizou": "atualizou", "status": "status → Ativa"}[e["acao"]]
+                t.insert("", "end", iid=str(e["n"]), tags=(tag,), values=(
+                    e["n"], acao, e.get("documento") or ch["cnpj"], e.get("nome") or "", ch["certificado_sessao"],
+                    ch["validade"], ", ".join(e.get("campos") or []), texto_desf))
+            d = res["diario"]
+            self._rpa_desf_info.configure(text=f"{d['id']}: {d['gravacoes']} gravação(ões), {d['desfeitas']} desfeita(s)")
+        self.em_thread(lambda: self.api._req("GET", f"/rpa-proc/desfazer/{diario_id}", timeout=30), fim)
+
+    def _rpa_detalhe_entrada(self):
+        sel = self._rpa_tab_entradas.selection()
+        if not sel:
+            return
+        e = next((x for x in self._rpa_entradas if str(x["n"]) == sel[0]), None)
+        if not e:
+            return
+        campos = e.get("campos") or []
+        if e["antes"] is None:
+            texto = "A linha NÃO EXISTIA: desfazer apaga a linha.\n\nComo ficou:\n" + json.dumps(
+                e.get("depois") or e.get("enviado"), ensure_ascii=False, indent=1)
+        else:
+            depois = e.get("depois") or e.get("enviado") or {}
+            texto = "Campo: como era  →  como ficou\n" + "\n".join(
+                f"  {c}: {json.dumps(e['antes'].get(c), ensure_ascii=False)}  →  {json.dumps(depois.get(c), ensure_ascii=False)}"
+                for c in campos) + "\n\nLinha completa como era (desfazer volta a isto):\n" + json.dumps(
+                e["antes"], ensure_ascii=False, indent=1)
+        self._rpa_desf_detalhe.delete("1.0", "end")
+        self._rpa_desf_detalhe.insert("1.0", texto)
+
+    def _rpa_desfazer(self, todas: bool):
+        diario_id = self._rpa_diario_atual()
+        if not diario_id:
+            return messagebox.showinfo("Desfazer", "Escolha um diário na tabela de cima.")
+        itens = None if todas else [int(i) for i in self._rpa_tab_entradas.selection()]
+        if not todas and not itens:
+            return messagebox.showinfo("Desfazer", "Selecione as gravações que quer desfazer (Ctrl ou Shift para várias).")
+        caminho = f"/rpa-proc/desfazer/{diario_id}"
+        self.status("Conferindo com o banco (prévia, nada muda)...")
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro na prévia: {erro}")
+                return messagebox.showerror("Desfazer", str(erro))
+            self.status("Prévia pronta: confira e confirme.")
+            DialogPreviaDesfazer(self, diario_id, res, lambda: self._rpa_confirmar_desfazer(caminho, itens, diario_id))
+        self.em_thread(lambda: self.api._req("POST", caminho, json={"itens": itens}, timeout=120), fim)
+
+    def _rpa_confirmar_desfazer(self, caminho: str, itens, diario_id: str):
+        self.status(f"Desfazendo {diario_id}...")
+
+        def fim(res, erro):
+            if erro:
+                self.status(f"Erro ao desfazer: {erro}")
+                return messagebox.showerror("Desfazer", str(erro))
+            k = res["contagem"]
+            msg = (f"Desfeita(s): {k.get('ok', 0)}"
+                   + (f"\nEm conflito (a linha mudou depois, não mexeu): {k['conflito']}" if k.get("conflito") else "")
+                   + (f"\nNão existe(m) mais no banco: {k['sumiu']}" if k.get("sumiu") else "")
+                   + (f"\nNão tinha(m) chegado ao banco: {k['nao_gravou']}" if k.get("nao_gravou") else ""))
+            self.status(msg.replace("\n", " · "))
+            messagebox.showinfo("Desfazer", msg)
+            self._rpa_carregar_diarios()
+            self._rpa_carregar_entradas()
+        self.em_thread(lambda: self.api._req("POST", caminho, timeout=300, json={
+            "itens": itens, "confirmar": True, "usuario": f"{self._usuario} (app)"}), fim)
+
+    def _rpa_salvar_sql(self):
+        diario_id = self._rpa_diario_atual()
+        if not diario_id:
+            return messagebox.showinfo("SQL de desfazer", "Escolha um diário na tabela de cima.")
+        destino = filedialog.asksaveasfilename(title="Salvar SQL de desfazer", defaultextension=".sql",
+                                               initialfile=f"desfazer_{diario_id}.sql",
+                                               filetypes=[("SQL", "*.sql"), ("Todos", "*.*")])
+        if not destino:
+            return
+
+        def fim(dados, erro):
+            if erro:
+                return messagebox.showerror("SQL de desfazer", str(erro))
+            with open(destino, "wb") as arq:
+                arq.write(dados)
+            self.status(f"SQL de desfazer salvo em {destino}. Dá para rodar no SQL Editor do Supabase.")
+        self.em_thread(lambda: self.api.baixar(f"/rpa-proc/desfazer/{diario_id}/sql"), fim)
 
     # ── logs (técnico: tudo que roda na API) ─────────────────────────────────
 
@@ -770,3 +986,116 @@ class PaginaRpaProc:
         self._rpa["logs"] = []
         self._rpa_render_logs()
 
+
+
+# ── Diálogos de prévia ────────────────────────────────────────────────────────
+
+_ROTULO_GRAVAR = {"gravar": "VAI GRAVAR", "conflito": "CONFLITO (mudou no banco)", "igual": "igual ao banco: nada a fazer",
+                  "ja_gravado": "já gravado antes", "sem_linha": "sem linha", "invalido": "item inválido",
+                  "erro": "erro", "gravado": "gravado"}
+_ROTULO_DESFAZER = {"restaurar": "VAI VOLTAR ao que era", "apagar": "VAI APAGAR (foi inserida)",
+                    "conflito": "CONFLITO: mudou depois, não mexe", "sumiu": "não existe mais: nada a fazer",
+                    "nao_gravou": "não tinha chegado ao banco"}
+
+
+def _janela(pai, titulo: str, largura: int = 1100, altura: int = 560):
+    j = ctk.CTkToplevel(pai)
+    j.title(titulo)
+    j.geometry(f"{largura}x{altura}")
+    j.transient(pai)
+    j.after(100, j.grab_set)
+    return j
+
+
+def DialogPreviaGravar(app, exec_id: str, previa: dict, ao_confirmar):
+    """Prévia do "gravar selecionados": o que vai mudar AGORA em cada item, com os conflitos."""
+    j = _janela(app, f"Gravar no banco — simulação {exec_id}")
+    itens = previa["itens"]
+    k = previa["contagem"]
+    ctk.CTkLabel(j, anchor="w", justify="left", wraplength=1050, text=(
+        f"Prévia (nada foi gravado ainda): {k.get('gravar', 0)} item(ns) vão ser gravados em cnpj_certificados"
+        + (f", {k['conflito']} em conflito" if k.get("conflito") else "")
+        + (f", {k['igual']} já iguais ao banco" if k.get("igual") else "")
+        + (f", {k['ja_gravado']} já gravados antes" if k.get("ja_gravado") else "")
+        + ". Conflito = a linha mudou no banco depois da simulação (ex.: o RPA antigo gravou). "
+          "Tudo o que for gravado entra num diário de desfazer.")).pack(fill="x", padx=14, pady=(12, 4))
+    tabela = app._tabela(j, [("doc", "Documento", 140), ("nome", "Empresa", 230), ("fase", "Fase", 85),
+                             ("validade", "Validade", 85), ("o_que", "No banco agora", 260),
+                             ("resultado", "Resultado", 200)])
+    for i, it in enumerate(itens):
+        if it.get("acao") == "inserir":
+            o_que = "insere linha nova"
+        elif it.get("acao") == "atualizar":
+            o_que = "atualiza " + ", ".join(it.get("diferencas") or {})
+        else:
+            o_que = it.get("motivo") or it.get("acao") or ""
+        if it.get("conflito"):
+            o_que += f" · {it['conflito']}"
+        tag = {"gravar": "simulacao", "conflito": "ruim", "igual": "neutro", "ja_gravado": "neutro"}.get(it["resultado"], "aviso")
+        tabela.insert("", "end", iid=str(i), tags=(tag,), values=(
+            it.get("documento"), it.get("nome"), it.get("fase"), it.get("validade"), o_que,
+            _ROTULO_GRAVAR.get(it["resultado"], it["resultado"])))
+    detalhe = ctk.CTkTextbox(j, height=120, font=ctk.CTkFont(family="Consolas", size=12))
+    detalhe.pack(fill="x", padx=14, pady=(6, 0))
+
+    def ver(_e=None):
+        sel = tabela.selection()
+        if sel:
+            it = itens[int(sel[0])]
+            detalhe.delete("1.0", "end")
+            detalhe.insert("1.0", "Campo: no banco agora  →  vai ficar\n" + "\n".join(
+                f"  {c}: {json.dumps(v[0], ensure_ascii=False)}  →  {json.dumps(v[1], ensure_ascii=False)}"
+                for c, v in (it.get("diferencas") or {}).items()) + (f"\n\nAviso: {it['aviso']}" if it.get("aviso") else ""))
+    tabela.bind("<<TreeviewSelect>>", ver)
+    rodape = ctk.CTkFrame(j, fg_color="transparent")
+    rodape.pack(fill="x", padx=14, pady=10)
+    forcar = ctk.CTkCheckBox(rodape, text="Gravar também os itens em CONFLITO (passa por cima do que mudou no banco)")
+    if k.get("conflito"):
+        forcar.pack(side="left")
+    total = k.get("gravar", 0)
+
+    def confirmar():
+        n = total + (k.get("conflito", 0) if forcar.get() else 0)
+        if not n:
+            return messagebox.showinfo("Gravar no banco", "Nada a gravar.", parent=j)
+        if messagebox.askyesno("Gravar no banco", f"Gravar {n} item(ns) em cnpj_certificados agora?", parent=j):
+            j.destroy()
+            ao_confirmar(bool(forcar.get()))
+    ctk.CTkButton(rodape, text="Cancelar", width=100, fg_color="gray40", hover_color="gray30",
+                  command=j.destroy).pack(side="right")
+    ctk.CTkButton(rodape, text="Gravar no banco", width=160, fg_color=COR_VERDE, hover_color="#24804a",
+                  command=confirmar).pack(side="right", padx=8)
+
+
+def DialogPreviaDesfazer(app, diario_id: str, previa: dict, ao_confirmar):
+    """Prévia do desfazer: o que volta, o que é apagado e o que fica (conflito)."""
+    j = _janela(app, f"Desfazer — {diario_id}")
+    itens = previa["itens"]
+    k = previa["contagem"]
+    n = k.get("restaurar", 0) + k.get("apagar", 0)
+    ctk.CTkLabel(j, anchor="w", justify="left", wraplength=1050, text=(
+        f"Prévia (nada mudou ainda): {k.get('restaurar', 0)} linha(s) voltam ao que eram, {k.get('apagar', 0)} são "
+        f"apagadas (tinham sido inseridas)" + (f", {k['conflito']} em CONFLITO (mudaram depois do aplogin: "
+                                               f"ficam como estão)" if k.get("conflito") else "")
+        + (f", {k['sumiu']} não existem mais" if k.get("sumiu") else "") + ".")).pack(fill="x", padx=14, pady=(12, 4))
+    tabela = app._tabela(j, [("n", "#", 45), ("doc", "Documento", 140), ("nome", "Empresa", 230),
+                             ("sessao", "Certificado (sessão)", 150), ("validade", "Validade", 85),
+                             ("feito", "O que o aplogin fez", 120), ("resultado", "Desfazer", 240)])
+    for it in itens:
+        tag = {"restaurar": "aviso", "apagar": "ruim", "conflito": "neutro"}.get(it["resultado"], "neutro")
+        tabela.insert("", "end", tags=(tag,), values=(
+            it["n"], it.get("documento") or it["chave"]["cnpj"], it.get("nome") or "", it["chave"]["certificado_sessao"],
+            it["chave"]["validade"], it["acao_original"], _ROTULO_DESFAZER.get(it["resultado"], it["resultado"])))
+    rodape = ctk.CTkFrame(j, fg_color="transparent")
+    rodape.pack(fill="x", padx=14, pady=10)
+
+    def confirmar():
+        if not n:
+            return messagebox.showinfo("Desfazer", "Nada a desfazer.", parent=j)
+        if messagebox.askyesno("Desfazer", f"Desfazer {n} gravação(ões) em cnpj_certificados agora?", parent=j):
+            j.destroy()
+            ao_confirmar()
+    ctk.CTkButton(rodape, text="Cancelar", width=100, fg_color="gray40", hover_color="gray30",
+                  command=j.destroy).pack(side="right")
+    ctk.CTkButton(rodape, text=f"Desfazer {n}", width=160, fg_color=COR_VERMELHO, hover_color="#922b21",
+                  command=confirmar).pack(side="right", padx=8)

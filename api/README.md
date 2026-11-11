@@ -93,13 +93,52 @@ PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na ab
   `/data/rpa_proc/`.
 - Ele só **lê** as sessões e o espelho. Não muda status de sessão, cookies, espelho nem a fila de CNPJs.
 
+**Gravar itens de uma simulação ("ok, então faça isso")**
+- Em *Resultados* de uma **simulação**, marque os itens e clique em **Gravar selecionados no banco...**.
+- Primeiro vem uma **prévia**, e nada é gravado ainda. Para cada item, ela mostra o que vai mudar **agora** no banco.
+- Se a linha mudou no banco depois da simulação (ex.: o RPA antigo gravou), o item aparece como **conflito** e é
+  pulado. Ele só é gravado se você marcar "gravar também os itens em conflito".
+- Ao confirmar, cada item é gravado com o mesmo upsert da produção. As regras são as mesmas: COALESCE e proteção
+  de serviços.
+- Tudo vai para um diário de desfazer próprio (`apl-...`). A tela marca o item como "gravado à mão por Fulano".
+- A produção não precisa refazer esses itens: eles entram no cache dela.
+- O **Validar** do portal (Em Análise → Ativa) não é feito por aqui. Ele precisa do navegador e só acontece numa
+  execução em produção.
+
+**Desfazer** (sub-aba *Desfazer*, `/data/rpa_proc/desfazer/`)
+- **Antes de gravar:** toda gravação no banco salva no disco a linha completa como estava, ou "não existia".
+  Isso vale para o upsert da produção, o UPDATE do Validar e o "gravar selecionados".
+- **Depois de gravar:** a API lê a linha de volta e salva como ficou.
+- **Sem conseguir ler a linha antes, a produção não grava.** O item fica com erro e é refeito na próxima execução.
+- **Um diário por execução em produção** e um por "gravar selecionados". Cada gravação mostra como era → como ficou.
+- **Desfazer tudo ou só as selecionadas**, sempre com prévia:
+  - linha que foi **inserida** → é apagada;
+  - linha que foi **atualizada** → todos os campos voltam ao que eram;
+  - linha que **mudou depois** do aplogin (outro processo) → **conflito**: fica como está e aparece na prévia.
+- **Baixar SQL de desfazer:** o mesmo diário vira um script (`BEGIN … COMMIT`) para rodar no SQL Editor do
+  Supabase, sem o aplogin. Cada comando só mexe na linha se ela ainda tiver o `atualizado_em` e a `origem` que o
+  aplogin gravou.
+- **Rotas:**
+  - `POST /api/rpa-proc/execucoes/{id}/gravar` com `{"itens": [...], "confirmar": false|true, "forcar": false}`;
+  - `GET /api/rpa-proc/desfazer` e `GET /desfazer/{id}`;
+  - `POST /api/rpa-proc/desfazer/{id}` com `{"itens": [...]|null, "confirmar": false|true}`;
+  - `GET /api/rpa-proc/desfazer/{id}/sql`.
+- **Onde fica:** os diários ficam no volume do Docker. Para guardar uma cópia fora da VM:
+
+```bash
+docker compose cp receita-api:/data/rpa_proc/desfazer ./desfazer_backup
+```
+
 **Agenda:** com o RPA ligado, dentro da janela (padrão 00:00–08:00), uma execução começa quando a
 anterior terminou há `intervalo_min` minutos. "Executar agora" ignora a janela.
 
 **Registro** (`/data/rpa_proc/`)
 - `eventos.jsonl`: tudo que rolou.
 - `execucoes.json`: o histórico das execuções.
-- `resultados/<execução>.jsonl`: cada procuração, com a linha gravada ou que seria gravada e as diferenças.
+- `resultados/<execução>.jsonl`: cada procuração, com a linha do banco como estava (`antes`), a linha gravada ou que
+  seria gravada e as diferenças.
+- `aplicados/<execução>.json`: os itens de uma simulação gravados à mão (quem, quando, diário).
+- `desfazer/`: o diário de desfazer de cada gravação no banco.
 - `debug_pdfs/`: PDFs com texto insuficiente.
 
 **OCR:** a cascata é a mesma do robô: fitz → pypdf → Tesseract em português a 300 dpi. Só sobe de nível

@@ -18,6 +18,8 @@ Modos:
   simulacao  NÃO grava no banco e NÃO clica em Validar. Compara cada linha com o banco e
              registra o que faria (inseriria / atualizaria campos / igual ao banco).
   producao   grava (upsert em cnpj_certificados). Validar "Em Análise" só se ligado.
+             Toda gravação passa pelo diário de desfazer (diario.py): a linha como estava ANTES
+             vai para o disco antes de gravar. Sem conseguir ler o "antes", não grava.
 
 Segmentação: navegador próprio (aberto e fechado a cada execução), só LÊ as sessões do
 aplogin (não muda status, cookies, espelho nem a fila de CNPJs).
@@ -35,7 +37,7 @@ from playwright.async_api import async_playwright
 
 from .. import certificados, config, navegador, store
 from . import banco as banco_mod
-from . import depuracao, pdf, portal, regras, registro
+from . import depuracao, diario, pdf, portal, regras, registro
 from .certificados_proc import sessao_do_certificado
 
 logger = logging.getLogger("rpa_proc")
@@ -102,6 +104,22 @@ class Execucao:
         if self.parar_pedido.is_set():
             raise Parar("parada pedida pelo usuário")
 
+    async def gravar_com_diario(self, op: str, chave: tuple, atual: dict | None, enviado: dict, gravar,
+                                documento: str, nome: str | None):
+        """Salva o "antes" no diário, grava, lê de volta e salva o "depois". Repassa o erro da gravação."""
+        n = diario.antes(self.id, op, chave, atual, enviado, documento, nome)
+        try:
+            await asyncio.to_thread(gravar)
+        except Exception as e:
+            diario.depois(self.id, n, False, erro=str(e))
+            raise
+        try:
+            depois = await asyncio.to_thread(self.banco.ler, *chave)
+        except Exception as e:
+            depois = None
+            logger.warning(f"[{self.id}] não deu para ler de volta {chave} depois de gravar: {e}")
+        diario.depois(self.id, n, True, depois)
+
     # ── execução ─────────────────────────────────────────────────────────────
 
     async def rodar(self):
@@ -121,6 +139,9 @@ class Execucao:
                         nivel="aviso", tipo="banco")
             else:
                 self.ev(f"Banco: {self.banco.tipo}", tipo="banco")
+            if self.modo == "producao":
+                diario.abrir(self.id, "execucao", por=self.info["origem"],
+                             descricao=f"Execução em produção ({len(self.certs)} certificado(s))")
             pw = await async_playwright().start()
             browser = await pw.chromium.launch(headless=config.HEADLESS, executable_path=config.CHROMIUM_PATH,
                                                args=navegador.ARGS)
@@ -383,8 +404,12 @@ class Execucao:
         agora = registro.agora_iso()
         cnpj = _so_digitos(documento)
         try:
-            await asyncio.to_thread(self.banco.atualizar_status, cnpj, sessao, validade, "Ativa", cert_id, agora,
-                                    self.origem_db)
+            chave = (cnpj, sessao, validade)
+            atual = await asyncio.to_thread(self.banco.ler, *chave)
+            await self.gravar_com_diario(
+                "status", chave, atual, {"status_procuracao": "Ativa", "atualizado_em": agora, "origem": self.origem_db},
+                lambda: self.banco.atualizar_status(cnpj, sessao, validade, "Ativa", cert_id, agora, self.origem_db),
+                documento, (atual or {}).get("nome_empresa"))
             logger.info(f"[{self.id}] banco UPDATE status=Ativa ok ({cnpj}, {sessao}, {validade})")
             self.ev(f"Banco: status de {documento} atualizado para Ativa.", nivel="acao", tipo="banco", **base)
         except Exception as e:
@@ -490,10 +515,15 @@ class Execucao:
                        situacao.strip() if situacao.strip() in regras.SITUACOES_INCOMPLETAS else
                        f"{len(linha['servicos'])} serviço(s), {len(linha['servicos_faltantes'])} faltante(s)")
         gravado, erro_gravar = False, None
-        if self.modo == "producao":
+        if self.modo == "producao" and erro_leitura:
+            # Sem o "antes" não dá para desfazer depois: não grava (fica para a próxima execução)
+            erro_gravar = f"não gravado: não deu para ler a linha atual no banco ({erro_leitura})"
+            self.conta("erros")
+        elif self.modo == "producao":
             t0 = time.monotonic()
             try:
-                await asyncio.to_thread(self.banco.upsert, [linha])
+                await self.gravar_com_diario("upsert", (linha["cnpj"], sessao, validade), atual, linha,
+                                             lambda: self.banco.upsert([linha]), documento, nome)
                 gravado = True
                 self.conta("gravados")
                 logger.info(f"[{self.id}] banco UPSERT ok ({linha['cnpj']}, {sessao}, {validade}) — {acao}"
@@ -531,6 +561,7 @@ class Execucao:
             "documento": documento, "nome": nome, "validade": validade, "metodo": metodo,
             "situacao_servicos": situacao, "servicos_faltantes": faltantes, "dados_cancelamento": dados_cancel,
             "data_procuracao": reg["Data_Procuracao"], "linha": linha, "acao": acao, "diferencas": dif,
+            "antes": atual, "banco_lido": bool(self.banco) and not erro_leitura,
             "protegido": protegido, "modo": self.modo, "gravado": gravado, "erro": erro_gravar,
         })
         return {"documento": documento, "validade": validade, "gravado": gravado, "situacao_servicos": situacao}

@@ -72,9 +72,10 @@ async def lifespan(_app: FastAPI):
         await navegador.encerrar()
 
 
-VERSAO   = "2.7.0"
+VERSAO   = "2.8.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs", "web"]
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs", "web",
+            "rpa_proc_desfazer", "rpa_proc_gravar_simulacao"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 

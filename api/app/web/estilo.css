@@ -50,7 +50,7 @@ main { flex: 1; padding: 14px 18px; overflow: hidden; display: flex; flex-direct
 .btn:hover { filter: brightness(1.12); }
 .btn:disabled { background: var(--borda); color: var(--fraco); cursor: default; filter: none; }
 .btn.verde { background: var(--verde); } .btn.vermelho { background: var(--vermelho); }
-.btn.cinza { background: var(--cinza); } .btn.azul { background: var(--azul2); }
+.btn.cinza { background: var(--cinza); } .btn.laranja { background: var(--laranja); } .btn.azul { background: var(--azul2); }
 .btn.largo { width: 100%; }
 input, select, textarea { background: var(--cartao); color: var(--texto); border: 1px solid var(--borda);
                           border-radius: 6px; padding: 6px 8px; font: inherit; }
@@ -73,6 +73,8 @@ textarea { width: 100%; resize: vertical; }
 
 .tabela-wrap { flex: 1; overflow: auto; background: var(--linha); border: 1px solid var(--borda); border-radius: 6px; min-height: 120px; }
 .tabela-wrap.metade { flex: 2; }
+.tabela-wrap.baixa { flex: 0 0 auto; max-height: 26vh; }
+.modal-tabela { max-height: 50vh; overflow: auto; border: 1px solid var(--borda); border-radius: 6px; }
 table { border-collapse: collapse; width: 100%; }
 th { position: sticky; top: 0; background: var(--cabeca); text-align: left; padding: 6px 8px; font-weight: 600; z-index: 1; }
 td { padding: 5px 8px; border-bottom: 1px solid var(--linha2); vertical-align: top; }

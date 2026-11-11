@@ -13,6 +13,7 @@ const E = {                       // estado da página
   sessions: [], espelho: [], espelhoTs: 0, espelhoSujo: true, selCnpj: new Set(),
   minhas: {}, consultandoFila: false, rpa: null, rpaCfgCarregada: false, execucoes: [],
   eventos: [], evSeq: 0, logs: [], logSeq: 0, resultados: [], consultandoRpa: false,
+  selRes: new Set(), diarios: [], diario: null, entradas: [], selEnt: new Set(),
 };
 
 // ── API ──────────────────────────────────────────────────────────────────────
@@ -361,6 +362,7 @@ function mostrarSub(nome) {
   $$("#pg-rpa .sub").forEach((s) => s.classList.toggle("ativa", s.id === "sub-" + nome));
   if (nome === "execucoes") carregarExecucoes();
   if (nome === "resultados" && !$("#res-exec").value && E.execucoes[0]) carregarResultados(E.execucoes[0].id);
+  if (nome === "desfazer") carregarDiarios();
   if (nome === "logs") tickRpa();
 }
 $$("#rpa-subabas button").forEach((b) => b.addEventListener("click", () => mostrarSub(b.dataset.sub)));
@@ -527,8 +529,12 @@ $("#ev-busca").addEventListener("input", renderEventos);
 async function carregarResultados(id) {
   if (!id) return;
   $("#res-exec").value = id;
+  const outra = E.resultadosDe !== id;
   try { E.resultados = (await api("GET", `/rpa-proc/execucoes/${encodeURIComponent(id)}/resultados`)).resultados; }
   catch (e) { $("#res-info").textContent = `Erro: ${e.message}`; return; }
+  if (outra) { E.selRes = new Set(); E.resultadosDe = id; }
+  const simulacao = E.resultados.length > 0 && E.resultados.every((r) => r.modo === "simulacao");
+  $("#btn-res-gravar").disabled = !simulacao;
   const acoes = {};
   $("#tab-res tbody").innerHTML = E.resultados.map((r, i) => {
     acoes[r.acao] = (acoes[r.acao] || 0) + 1;
@@ -538,23 +544,185 @@ async function carregarResultados(id) {
       ? (r.gravado ? "GRAVADO" : `FALHOU: ${r.erro}`) + ({ inserir: " (linha nova)", atualizar: ` (mudou ${Object.keys(r.diferencas || {}).join(", ")})`, igual: " (já estava igual)" }[r.acao] || "")
       : ({ inserir: "inseriria (linha nova)", atualizar: `atualizaria ${Object.keys(r.diferencas || {}).join(", ")}`, igual: "igual ao banco", sem_banco: "gravaria (sem banco p/ comparar)" }[r.acao] || r.acao);
     if (r.protegido) acao += " · serviços preservados";
-    const cls = r.erro ? "t-ruim" : (r.acao === "igual" || r.gravado) ? "t-ok" : r.acao === "atualizar" ? "t-aviso" : "t-simulacao";
-    return `<tr class="${cls}" data-i="${i}"><td>${esc(r.certificado)}</td><td>${esc(r.fase)}</td><td>${esc(r.documento)}</td><td>${esc(r.nome)}</td>
+    if (r.aplicado?.ok) acao = `✓ GRAVADO à mão por ${r.aplicado.por || "?"} (${fmtData(r.aplicado.ts)}) · ` + acao;
+    const cls = r.erro ? "t-ruim" : (r.acao === "igual" || r.gravado || r.aplicado?.ok) ? "t-ok" : r.acao === "atualizar" ? "t-aviso" : "t-simulacao";
+    const marca = simulacao ? `<input type="checkbox" data-idx="${r.idx}" ${E.selRes.has(r.idx) ? "checked" : ""}>` : "";
+    return `<tr class="${cls}" data-i="${i}"><td>${marca}</td><td>${esc(r.certificado)}</td><td>${esc(r.fase)}</td><td>${esc(r.documento)}</td><td>${esc(r.nome)}</td>
       <td>${esc(r.validade)}</td><td>${esc(serv)}</td><td>${esc(r.data_procuracao)}</td><td>${esc(acao)}</td><td>${esc(r.metodo)}</td></tr>`;
   }).join("");
-  $("#res-info").textContent = `${E.resultados.length} procuração(ões) · ` + Object.entries(acoes).map(([k, v]) => `${k}: ${v}`).join(" · ");
+  $("#res-info").textContent = `${E.resultados.length} procuração(ões) · ` + Object.entries(acoes).map(([k, v]) => `${k}: ${v}`).join(" · ")
+    + (E.selRes.size ? ` · ${E.selRes.size} selecionado(s)` : "");
 }
 $("#tab-res").classList.add("clicavel");
 $("#res-exec").addEventListener("change", (ev) => carregarResultados(ev.target.value));
 $("#btn-res-atualizar").addEventListener("click", () => carregarResultados($("#res-exec").value));
 $("#tab-res").addEventListener("click", (ev) => {
+  if (ev.target.dataset.idx !== undefined) {
+    const idx = +ev.target.dataset.idx;
+    ev.target.checked ? E.selRes.add(idx) : E.selRes.delete(idx);
+    $("#res-info").textContent = $("#res-info").textContent.replace(/ · \d+ selecionado\(s\)$/, "") + (E.selRes.size ? ` · ${E.selRes.size} selecionado(s)` : "");
+    return;
+  }
   const tr = ev.target.closest("tr[data-i]");
   if (!tr) return;
   $$("#tab-res tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
   const r = E.resultados[+tr.dataset.i];
   $("#res-detalhe").textContent = `Diferenças para o banco: ${JSON.stringify(r.diferencas || {})}\nDados do cancelamento: ${r.dados_cancelamento || "—"}\n`
-    + `Linha ${r.gravado ? "gravada" : "que seria gravada"} em cnpj_certificados:\n${JSON.stringify(r.linha, null, 1)}`;
+    + `Linha ${r.gravado ? "gravada" : "que seria gravada"} em cnpj_certificados:\n${JSON.stringify(r.linha, null, 1)}`
+    + (r.antes !== undefined ? `\n\nComo estava no banco na hora da ${r.modo === "producao" ? "gravação" : "simulação"}:\n${r.antes ? JSON.stringify(r.antes, null, 1) : "(não existia)"}` : "");
 });
+$("#sel-todos-res").addEventListener("change", (ev) => {
+  E.selRes = ev.target.checked ? new Set(E.resultados.filter((r) => !r.aplicado?.ok && ["inserir", "atualizar", "sem_banco", "desconhecido"].includes(r.acao)).map((r) => r.idx)) : new Set();
+  carregarResultados($("#res-exec").value);
+});
+
+// ── Simulação → banco ("ok, então faça isso") ────────────────────────────────
+const ROTULO_GRAVAR = { gravar: "VAI GRAVAR", conflito: "CONFLITO (mudou no banco)", igual: "igual ao banco: nada a fazer",
+  ja_gravado: "já gravado antes", sem_linha: "sem linha", invalido: "item inválido", erro: "erro", gravado: "gravado" };
+const fmtValor = (v) => JSON.stringify(v ?? null);
+$("#btn-res-gravar").addEventListener("click", async () => {
+  const exec = $("#res-exec").value, itens = [...E.selRes];
+  if (!itens.length) return alert("Marque na primeira coluna os itens da simulação que quer gravar.");
+  status("Conferindo com o banco (prévia, nada é gravado)...");
+  let p;
+  try { p = await api("POST", `/rpa-proc/execucoes/${encodeURIComponent(exec)}/gravar`, { itens }); }
+  catch (e) { status(`Erro na prévia: ${e.message}`); return alert(e.message); }
+  status("Prévia pronta: confira e confirme.");
+  const k = p.contagem;
+  const linhas = p.itens.map((it) => {
+    let oque = it.acao === "inserir" ? "insere linha nova" : it.acao === "atualizar" ? "atualiza " + Object.keys(it.diferencas || {}).join(", ") : (it.motivo || it.acao || "");
+    if (it.conflito) oque += ` · ${it.conflito}`;
+    const difs = Object.entries(it.diferencas || {}).map(([c, v]) => `${c}: ${fmtValor(v[0])} → ${fmtValor(v[1])}`).join("\n");
+    const cls = { gravar: "t-simulacao", conflito: "t-ruim", igual: "t-neutro", ja_gravado: "t-neutro" }[it.resultado] || "t-aviso";
+    return `<tr class="${cls}" title="${esc(difs)}"><td>${esc(it.documento)}</td><td>${esc(it.nome)}</td><td>${esc(it.fase)}</td>
+      <td>${esc(it.validade)}</td><td>${esc(oque)}</td><td>${esc(ROTULO_GRAVAR[it.resultado] || it.resultado)}</td></tr>`;
+  }).join("");
+  abrirModal(`Gravar no banco — simulação ${exec}`, `
+    <p>Prévia (nada foi gravado ainda): <b>${k.gravar || 0}</b> item(ns) vão ser gravados em cnpj_certificados${k.conflito ? `, <b>${k.conflito}</b> em conflito` : ""}${k.igual ? `, ${k.igual} já iguais ao banco` : ""}${k.ja_gravado ? `, ${k.ja_gravado} já gravados antes` : ""}.
+      Conflito = a linha mudou no banco depois da simulação (ex.: o RPA antigo gravou). Passe o mouse num item para ver os campos.
+      Tudo o que for gravado entra num diário de desfazer.</p>
+    <div class="modal-tabela"><table><thead><tr><th>Documento</th><th>Empresa</th><th>Fase</th><th>Validade</th><th>No banco agora</th><th>Resultado</th></tr></thead>
+      <tbody>${linhas}</tbody></table></div>
+    <div class="barra" style="margin-top:10px">${k.conflito ? `<label><input type="checkbox" id="m-forcar"> Gravar também os itens em CONFLITO (passa por cima do que mudou no banco)</label>` : ""}
+      <span class="espaco"></span><button class="btn verde" id="m-gravar">Gravar no banco</button><button class="btn cinza" id="m-cancelar">Cancelar</button></div>`);
+  $("#m-cancelar").onclick = fecharModal;
+  $("#m-gravar").onclick = async () => {
+    const forcar = !!$("#m-forcar")?.checked, n = (k.gravar || 0) + (forcar ? (k.conflito || 0) : 0);
+    if (!n) return alert("Nada a gravar.");
+    if (!confirm(`Gravar ${n} item(ns) em cnpj_certificados agora?`)) return;
+    $("#m-gravar").disabled = true;
+    try {
+      const r = await api("POST", `/rpa-proc/execucoes/${encodeURIComponent(exec)}/gravar`, { itens, confirmar: true, forcar });
+      const c = r.contagem;
+      fecharModal();
+      const msg = `Gravado(s): ${c.gravado || 0}` + (c.conflito ? ` · pulado(s) por conflito: ${c.conflito}` : "") + (c.erro ? ` · com erro: ${c.erro}` : "")
+        + (r.diario ? ` · para voltar atrás: sub-aba Desfazer, diário ${r.diario}` : "");
+      status(msg); alert(msg);
+      E.selRes = new Set();
+      carregarResultados(exec);
+    } catch (e) { $("#m-gravar").disabled = false; alert(e.message); }
+  };
+});
+
+// ── Desfazer ─────────────────────────────────────────────────────────────────
+async function carregarDiarios() {
+  try { E.diarios = (await api("GET", "/rpa-proc/desfazer")).diarios; }
+  catch (e) { $("#desf-info").textContent = `Erro: ${e.message}`; return; }
+  $("#tab-diarios tbody").innerHTML = E.diarios.map((d) => {
+    const tipo = d.tipo === "execucao" ? "execução em produção" : `gravado à mão (simulação ${d.simulacao || "?"})`;
+    const cls = !d.pendentes_desfazer ? "t-neutro" : d.desfeitas ? "t-aviso" : "";
+    return `<tr class="${cls} ${E.diario === d.id ? "sel" : ""}" data-id="${esc(d.id)}"><td>${esc(d.id)}</td><td>${esc(tipo)}</td><td>${esc(fmtData(d.criado_em))}</td>
+      <td>${esc(d.por)}</td><td>${d.gravacoes}</td><td>${d.inseridas}</td><td>${d.atualizadas}</td><td>${d.desfeitas}</td><td>${d.falhas}</td></tr>`;
+  }).join("") || `<tr><td colspan="9" class="fraco">Nenhuma gravação no banco ainda.</td></tr>`;
+  if (E.diario) carregarEntradas(E.diario);
+}
+async function carregarEntradas(id) {
+  E.diario = id;
+  $$("#tab-diarios tr").forEach((tr) => tr.classList.toggle("sel", tr.dataset.id === id));
+  $("#btn-desf-sql").href = `/api/rpa-proc/desfazer/${encodeURIComponent(id)}/sql`;
+  let r;
+  try { r = await api("GET", `/rpa-proc/desfazer/${encodeURIComponent(id)}`); }
+  catch (e) { $("#desf-info").textContent = `Erro: ${e.message}`; return; }
+  E.entradas = r.entradas;
+  E.selEnt = new Set([...E.selEnt].filter((n) => r.entradas.some((x) => x.n === n)));
+  const d = r.diario;
+  $("#desf-info").textContent = `${d.id}: ${d.gravacoes} gravação(ões), ${d.desfeitas} desfeita(s)`;
+  $("#tab-entradas tbody").innerHTML = r.entradas.map((e) => {
+    const des = e.desfeito || {};
+    const desf = des.resultado === "ok" ? `✓ desfeita por ${des.por || "?"} (${fmtData(des.ts)})` : des.resultado ? `tentativa: ${des.resultado}`
+      : e.gravado === false ? `não gravou: ${e.erro}` : "";
+    const cls = des.resultado === "ok" ? "t-neutro" : e.gravado === false ? "t-ruim" : des.resultado ? "t-aviso" : "";
+    const acao = { inseriu: "inseriu (nova)", atualizou: "atualizou", status: "status → Ativa" }[e.acao];
+    const pode = des.resultado !== "ok" && e.gravado !== false;
+    return `<tr class="${cls}" data-n="${e.n}"><td>${pode ? `<input type="checkbox" data-n="${e.n}" ${E.selEnt.has(e.n) ? "checked" : ""}>` : ""}</td>
+      <td>${e.n}</td><td>${esc(acao)}</td><td>${esc(e.documento || e.chave.cnpj)}</td><td>${esc(e.nome)}</td><td>${esc(e.chave.certificado_sessao)}</td>
+      <td>${esc(e.chave.validade)}</td><td>${esc((e.campos || []).join(", "))}</td><td>${esc(desf)}</td></tr>`;
+  }).join("");
+}
+$("#btn-desf-atualizar").addEventListener("click", carregarDiarios);
+$("#tab-diarios").addEventListener("click", (ev) => {
+  const tr = ev.target.closest("tr[data-id]");
+  if (tr) { E.selEnt = new Set(); carregarEntradas(tr.dataset.id); }
+});
+$("#tab-entradas").addEventListener("click", (ev) => {
+  if (ev.target.dataset.n !== undefined && ev.target.tagName === "INPUT") {
+    const n = +ev.target.dataset.n;
+    ev.target.checked ? E.selEnt.add(n) : E.selEnt.delete(n);
+    return;
+  }
+  const tr = ev.target.closest("tr[data-n]");
+  if (!tr) return;
+  $$("#tab-entradas tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
+  const e = E.entradas.find((x) => String(x.n) === tr.dataset.n);
+  const depois = e.depois || e.enviado || {};
+  $("#desf-detalhe").textContent = e.antes === null
+    ? `A linha NÃO EXISTIA: desfazer apaga a linha.\n\nComo ficou:\n${JSON.stringify(depois, null, 1)}`
+    : `Campo: como era  →  como ficou\n` + (e.campos || []).map((c) => `  ${c}: ${fmtValor(e.antes[c])}  →  ${fmtValor(depois[c])}`).join("\n")
+      + `\n\nLinha completa como era (desfazer volta a isto):\n${JSON.stringify(e.antes, null, 1)}`;
+});
+$("#sel-todos-ent").addEventListener("change", (ev) => {
+  E.selEnt = ev.target.checked ? new Set(E.entradas.filter((e) => e.desfeito?.resultado !== "ok" && e.gravado !== false).map((e) => e.n)) : new Set();
+  if (E.diario) carregarEntradas(E.diario);
+});
+const ROTULO_DESFAZER = { restaurar: "VAI VOLTAR ao que era", apagar: "VAI APAGAR (foi inserida)", conflito: "CONFLITO: mudou depois, não mexe",
+  sumiu: "não existe mais: nada a fazer", nao_gravou: "não tinha chegado ao banco" };
+async function desfazer(todas) {
+  const id = E.diario;
+  if (!id) return alert("Escolha um diário na tabela de cima.");
+  const itens = todas ? null : [...E.selEnt];
+  if (!todas && !itens.length) return alert("Marque as gravações que quer desfazer.");
+  status("Conferindo com o banco (prévia, nada muda)...");
+  let p;
+  try { p = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens }); }
+  catch (e) { status(`Erro na prévia: ${e.message}`); return alert(e.message); }
+  status("Prévia pronta: confira e confirme.");
+  const k = p.contagem, n = (k.restaurar || 0) + (k.apagar || 0);
+  const linhas = p.itens.map((it) => `<tr class="${{ restaurar: "t-aviso", apagar: "t-ruim" }[it.resultado] || "t-neutro"}"><td>${it.n}</td>
+    <td>${esc(it.documento || it.chave.cnpj)}</td><td>${esc(it.nome)}</td><td>${esc(it.chave.certificado_sessao)}</td><td>${esc(it.chave.validade)}</td>
+    <td>${esc(it.acao_original)}</td><td>${esc(ROTULO_DESFAZER[it.resultado] || it.resultado)}</td></tr>`).join("");
+  abrirModal(`Desfazer — ${id}`, `
+    <p>Prévia (nada mudou ainda): <b>${k.restaurar || 0}</b> linha(s) voltam ao que eram, <b>${k.apagar || 0}</b> são apagadas (tinham sido inseridas)${k.conflito ? `, <b>${k.conflito}</b> em CONFLITO (mudaram depois do aplogin: ficam como estão)` : ""}${k.sumiu ? `, ${k.sumiu} não existem mais` : ""}.</p>
+    <div class="modal-tabela"><table><thead><tr><th>#</th><th>Documento</th><th>Empresa</th><th>Certificado (sessão)</th><th>Validade</th><th>O que o aplogin fez</th><th>Desfazer</th></tr></thead>
+      <tbody>${linhas}</tbody></table></div>
+    <div class="barra" style="margin-top:10px"><span class="espaco"></span>
+      <button class="btn vermelho" id="m-desfazer" ${n ? "" : "disabled"}>Desfazer ${n}</button><button class="btn cinza" id="m-cancelar">Cancelar</button></div>`);
+  $("#m-cancelar").onclick = fecharModal;
+  $("#m-desfazer").onclick = async () => {
+    if (!confirm(`Desfazer ${n} gravação(ões) em cnpj_certificados agora?`)) return;
+    $("#m-desfazer").disabled = true;
+    try {
+      const r = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens, confirmar: true });
+      const c = r.contagem;
+      fecharModal();
+      const msg = `Desfeita(s): ${c.ok || 0}` + (c.conflito ? ` · em conflito (não mexeu): ${c.conflito}` : "") + (c.sumiu ? ` · não existe(m) mais: ${c.sumiu}` : "");
+      status(msg); alert(msg);
+      E.selEnt = new Set();
+      carregarDiarios();
+    } catch (e) { $("#m-desfazer").disabled = false; alert(e.message); }
+  };
+}
+$("#btn-desf-sel").addEventListener("click", () => desfazer(false));
+$("#btn-desf-tudo").addEventListener("click", () => desfazer(true));
 
 // Logs
 const ORDEM = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 };

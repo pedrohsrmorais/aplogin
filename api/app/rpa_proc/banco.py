@@ -10,6 +10,10 @@ RPA Proc Eletrônica:
 Chave: (cnpj, certificado_sessao, validade). data_procuracao e certificados_id usam
 COALESCE (um valor vazio na extração nova não apaga o que já está gravado).
 Funções síncronas: chame via asyncio.to_thread.
+
+Desfazer (diario.py): restaurar() devolve a linha ao que era antes e apagar() remove uma linha
+inserida. Os dois só mexem se a linha ainda estiver como o aplogin deixou (mesma_linha): se outro
+processo mudou a linha depois, voltam "conflito" e não tocam nela.
 """
 
 import json
@@ -55,6 +59,47 @@ def _normalizar(valor):
         except ValueError:
             return valor
     return valor
+
+
+CHAVE = ("cnpj", "certificado_sessao", "validade")
+CAMPOS_RESTAURADOS = [c for c in CAMPOS if c not in CHAVE]
+CAMPOS_JSON = ("servicos", "servicos_faltantes")
+
+
+def _comparavel(valor):
+    """Valor normalizado para comparar duas leituras: vazio = None, data/hora = instante UTC."""
+    valor = _normalizar(valor)
+    if valor in ("", [], {}):
+        return None
+    if isinstance(valor, str) and len(valor) >= 19 and valor[4] == "-" and valor[10] in "T ":
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(valor.replace("Z", "+00:00"))
+            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
+        except ValueError:
+            return valor
+    return valor
+
+
+def mesma_linha(a: dict | None, b: dict | None) -> bool:
+    """As duas leituras são a mesma linha (todos os CAMPOS)? None = a linha não existe."""
+    if a is None or b is None:
+        return a is None and b is None
+    return all(_comparavel(a.get(c)) == _comparavel(b.get(c)) for c in CAMPOS)
+
+
+def mesma_assinatura(atual: dict | None, enviado: dict | None) -> bool:
+    """A linha ainda tem o atualizado_em e a origem que o aplogin gravou? (quando não deu para
+    ler a linha de volta depois de gravar)."""
+    if atual is None or not enviado:
+        return False
+    return all(_comparavel(atual.get(c)) == _comparavel(enviado.get(c)) for c in ("atualizado_em", "origem"))
+
+
+def diferencas_completas(antes: dict | None, depois: dict | None) -> set:
+    """Campos (fora da chave) com valor diferente entre duas leituras da linha."""
+    antes, depois = antes or {}, depois or {}
+    return {c for c in CAMPOS_RESTAURADOS if c in depois and _comparavel(antes.get(c)) != _comparavel(depois.get(c))}
 
 
 def diferencas(nova: dict, atual: dict | None) -> dict:
@@ -115,6 +160,38 @@ class BancoPostgres:
             conn.close()
 
 
+    def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
+        """Volta a linha para `antes` (None = apaga) se ela ainda for igual a `esperado`.
+        Retorna "ok", "conflito" (mudou depois) ou "sumiu" (não existe mais)."""
+        from psycopg2.extras import Json
+        conn = self._conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT {', '.join(CAMPOS)} FROM cnpj_certificados "
+                            "WHERE cnpj = %s AND certificado_sessao = %s AND validade = %s FOR UPDATE", chave)
+                linha = cur.fetchone()
+                atual = {k: _normalizar(v) for k, v in zip(CAMPOS, linha)} if linha else None
+                if atual is None:
+                    conn.rollback()
+                    return "sumiu"
+                if esperado is not None and not mesma_linha(atual, esperado):
+                    conn.rollback()
+                    return "conflito"
+                if antes is None:
+                    cur.execute("DELETE FROM cnpj_certificados "
+                                "WHERE cnpj = %s AND certificado_sessao = %s AND validade = %s", chave)
+                else:
+                    sets = ", ".join(f"{c} = %s" for c in CAMPOS_RESTAURADOS)
+                    valores = [Json(antes.get(c)) if c in CAMPOS_JSON and antes.get(c) is not None else antes.get(c)
+                               for c in CAMPOS_RESTAURADOS]
+                    cur.execute(f"UPDATE cnpj_certificados SET {sets} "
+                                "WHERE cnpj = %s AND certificado_sessao = %s AND validade = %s", (*valores, *chave))
+            conn.commit()
+            return "ok"
+        finally:
+            conn.close()
+
+
 class BancoRest:
     """Supabase via PostgREST (sem dependência extra: urllib da biblioteca padrão)."""
     tipo = "supabase_rest"
@@ -157,6 +234,21 @@ class BancoRest:
         self._req("PATCH", "?" + self._filtro(cnpj, sessao, validade), campos, prefer="return=minimal")
 
 
+    def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
+        """Igual ao do Postgres, mas lê e escreve em dois pedidos (o REST não tem transação)."""
+        atual = self.ler(*chave)
+        if atual is None:
+            return "sumiu"
+        if esperado is not None and not mesma_linha(atual, esperado):
+            return "conflito"
+        if antes is None:
+            self._req("DELETE", "?" + self._filtro(*chave), prefer="return=minimal")
+        else:
+            self._req("PATCH", "?" + self._filtro(*chave), {c: antes.get(c) for c in CAMPOS_RESTAURADOS},
+                      prefer="return=minimal")
+        return "ok"
+
+
 class BancoMemoria:
     """Só para testes (RPA_PROC_BANCO=memoria)."""
     tipo = "memoria"
@@ -180,6 +272,20 @@ class BancoMemoria:
         r = self.linhas.get((cnpj, sessao, validade))
         if r:
             r.update({"status_procuracao": status, "atualizado_em": agora_iso, "origem": origem})
+            if certificados_id is not None:
+                r["certificados_id"] = certificados_id
+
+    def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
+        atual = self.ler(*chave)
+        if atual is None:
+            return "sumiu"
+        if esperado is not None and not mesma_linha(atual, esperado):
+            return "conflito"
+        if antes is None:
+            self.linhas.pop(tuple(chave), None)
+        else:
+            self.linhas[tuple(chave)] = dict(antes)
+        return "ok"
 
 
 def conectar():

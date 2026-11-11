@@ -106,7 +106,7 @@
         <div class="segmentado" id="rpa-subabas">
           <button data-sub="painel">Painel</button><button data-sub="execucoes">Execuções</button>
           <button data-sub="eventos">Eventos</button><button data-sub="resultados">Resultados</button>
-          <button data-sub="logs">Logs</button>
+          <button data-sub="desfazer">Desfazer</button><button data-sub="logs">Logs</button>
         </div>
       </div>
 
@@ -167,12 +167,33 @@
 
       <div id="sub-resultados" class="sub">
         <div class="barra">Execução: <select id="res-exec"></select><span id="res-info" class="fraco"></span>
-          <span class="espaco"></span><button class="btn" id="btn-res-atualizar">↻</button></div>
+          <span class="espaco"></span>
+          <button class="btn verde" id="btn-res-gravar" disabled title="Só numa simulação">Gravar selecionados no banco...</button>
+          <button class="btn" id="btn-res-atualizar">↻</button></div>
         <div class="tabela-wrap metade"><table id="tab-res"><thead><tr>
-          <th>Certificado</th><th>Fase</th><th>Documento</th><th>Empresa</th><th>Validade</th><th>Serviços</th>
+          <th class="col-sel"><input type="checkbox" id="sel-todos-res"></th><th>Certificado</th><th>Fase</th><th>Documento</th><th>Empresa</th><th>Validade</th><th>Serviços</th>
           <th>Data proc.</th><th>Banco</th><th>Leitura</th>
         </tr></thead><tbody></tbody></table></div>
         <pre id="res-detalhe" class="detalhe">Clique numa procuração para ver a linha completa.</pre>
+      </div>
+
+      <div id="sub-desfazer" class="sub">
+        <div class="barra"><span class="fraco">Toda gravação no banco fica aqui: como a linha era antes e como ficou.
+          Escolha um diário para ver e desfazer.</span><span class="espaco"></span>
+          <button class="btn" id="btn-desf-atualizar">↻ Atualizar</button></div>
+        <div class="tabela-wrap baixa"><table id="tab-diarios" class="clicavel"><thead><tr>
+          <th>Diário</th><th>O quê</th><th>Quando</th><th>Quem</th><th>Gravações</th><th>Inseridas</th><th>Atualizadas</th>
+          <th>Desfeitas</th><th>Falhas</th>
+        </tr></thead><tbody></tbody></table></div>
+        <div class="barra"><b id="desf-info" class="fraco"></b><span class="espaco"></span>
+          <button class="btn laranja" id="btn-desf-sel">Desfazer selecionadas...</button>
+          <button class="btn vermelho" id="btn-desf-tudo">Desfazer tudo...</button>
+          <a class="btn cinza" id="btn-desf-sql" href="#" download>Baixar SQL de desfazer</a></div>
+        <div class="tabela-wrap metade"><table id="tab-entradas" class="clicavel"><thead><tr>
+          <th class="col-sel"><input type="checkbox" id="sel-todos-ent"></th><th>#</th><th>O que fez</th><th>Documento</th>
+          <th>Empresa</th><th>Certificado (sessão)</th><th>Validade</th><th>Campos que mudaram</th><th>Desfeita?</th>
+        </tr></thead><tbody></tbody></table></div>
+        <pre id="desf-detalhe" class="detalhe">Clique numa gravação para ver como era e como ficou.</pre>
       </div>
 
       <div id="sub-logs" class="sub">

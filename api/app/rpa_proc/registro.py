@@ -5,8 +5,12 @@ Tudo que o RPA Proc faz fica registrado em DATA_DIR/rpa_proc/:
 
   eventos.jsonl            linha do tempo (o que rolou / está rolando) — também em memória
   execucoes.json           uma entrada por execução (início, fim, contadores, status)
-  resultados/<exec>.jsonl  cada procuração processada: dados extraídos, linha do banco,
-                           ação no banco (gravada / simulada: inseriria · atualizaria · igual)
+  resultados/<exec>.jsonl  cada procuração processada: dados extraídos, a linha do banco como
+                           estava (antes), a linha nova, ação no banco (gravada / simulada:
+                           inseriria · atualizaria · igual)
+  aplicados/<exec>.json    itens de uma SIMULAÇÃO gravados depois no banco pelo botão "Gravar
+                           selecionados" (quando, quem, em qual diário de desfazer)
+  desfazer/                diário de desfazer de toda gravação no banco (diario.py)
   processados_<modo>.json  cache por (cnpj, certificado_sessao, validade), como o
                            cnpj_ja_processado do RPA. Um por modo: a simulação nunca faz a
                            produção pular itens.
@@ -161,6 +165,27 @@ def resultados(exec_id: str) -> list[dict]:
             return [json.loads(l) for l in f if l.strip()]
     except FileNotFoundError:
         return []
+
+
+def _arquivo_aplicados(exec_id: str):
+    p = pasta() / "aplicados"
+    p.mkdir(parents=True, exist_ok=True)
+    return p / f"{exec_id}.json"
+
+
+def aplicados(exec_id: str) -> dict:
+    """{índice do resultado (texto): {diario, ts, por, ok, erro}} dos itens já gravados."""
+    try:
+        return json.loads(_arquivo_aplicados(exec_id).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def marcar_aplicado(exec_id: str, indice: int, info: dict):
+    with _lock:
+        dados = aplicados(exec_id)
+        dados[str(indice)] = info
+        _gravar_json(_arquivo_aplicados(exec_id), dados)
 
 
 # ── Cache de itens processados ───────────────────────────────────────────────

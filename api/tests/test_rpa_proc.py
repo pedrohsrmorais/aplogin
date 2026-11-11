@@ -143,9 +143,13 @@ def test_config_valida(client):
 
 # ── Execução: simulação ──────────────────────────────────────────────────────
 
+EXECS = {}
+
+
 def test_simulacao_nao_grava_nem_valida_e_compara_com_o_banco(client):
     antes = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
     e, ev, res = _executar(client)
+    EXECS["simulacao"] = e["id"]
     assert e["status"] == "concluida", e
     k = e["contagem"]
     assert k["processados"] == 8 and k["gravados"] == 0 and k["validados"] == 0 and k["erros"] == 0, k
@@ -162,6 +166,9 @@ def test_simulacao_nao_grava_nem_valida_e_compara_com_o_banco(client):
     assert por_doc["44.444.444/0001-44"]["metodo"] == "pdf/fitz"            # PDF pego sem tela (URL blob:)
     assert por_doc["66.666.666/0001-66"]["dados_cancelamento"].startswith("Expirada por decurso")
     assert por_doc["11.111.111/0001-11"]["data_procuracao"] == "2026-07-08"   # início da vigência
+    # o "antes" (linha do banco na hora da simulação) fica nos resultados
+    assert por_doc["22.222.222/0001-22"]["antes"]["nome_empresa"] == "CARVALHO INDUSTRIA LTDA"
+    assert por_doc["44.444.444/0001-44"]["antes"] is None and por_doc["44.444.444/0001-44"]["banco_lido"]
     msgs = " | ".join(x["mensagem"] for x in ev)
     assert "SIMULAÇÃO: validaria 11.111.111/0001-11" in msgs
     assert "123.456.789-09 é CPF — extraído mas NÃO validado" in msgs
@@ -171,6 +178,86 @@ def test_simulacao_nao_grava_nem_valida_e_compara_com_o_banco(client):
     assert "Studio Varejo [Ativa]: 4 de 4 item(ns) percorridos." in msgs
     assert "Studio Varejo [Em Análise]: 2 de 2 item(ns) percorridos." in msgs
     assert "passaram pela paginação" not in msgs and "a paginação parou" not in msgs
+
+
+
+# ── Simulação → banco: "Gravar selecionados" ─────────────────────────────────
+
+def _idx(res, documento):
+    return next(r["idx"] for r in res if r["documento"] == documento)
+
+
+def test_gravar_selecionados_da_simulacao_e_desfazer(client):
+    exec_id = EXECS["simulacao"]
+    res = client.get(f"/api/rpa-proc/execucoes/{exec_id}/resultados", headers=H).json()["resultados"]
+    delta, novo, carvalho = (_idx(res, d) for d in ("33.333.333/0001-33", "44.444.444/0001-44", "22.222.222/0001-22"))
+    original = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
+    # Outro processo mudou a linha da CARVALHO depois da simulação
+    BancoMemoria.linhas[("22222222000122", SESSAO, "30/11/2026")]["nome_empresa"] = "CARVALHO (MUDADO POR OUTRO)"
+    url = f"/api/rpa-proc/execucoes/{exec_id}/gravar"
+
+    previa = client.post(url, headers=H, json={"itens": [delta, novo, carvalho, 999]}).json()
+    assert previa["confirmado"] is False and previa["diario"] is None
+    por = {i["idx"]: i for i in previa["itens"]}
+    assert por[delta]["resultado"] == "gravar" and por[delta]["acao"] == "atualizar"
+    assert {"todos_servicos", "servicos"} <= set(por[delta]["diferencas"])
+    assert por[novo]["resultado"] == "gravar" and por[novo]["acao"] == "inserir"
+    assert por[carvalho]["resultado"] == "conflito" and "nome_empresa" in por[carvalho]["conflito"]
+    assert por[999]["resultado"] == "invalido"
+    assert BancoMemoria.linhas[("33333333000133", SESSAO, "01/09/2030")]["todos_servicos"] is True   # prévia não grava
+
+    r = client.post(url, headers=H, json={"itens": [delta, novo, carvalho], "confirmar": True, "usuario": "Pedro"}).json()
+    assert r["contagem"] == {"gravado": 2, "conflito": 1}, r["contagem"]
+    diario_id = r["diario"]
+    assert diario_id.startswith("apl-")
+    linhas = BancoMemoria.linhas
+    assert linhas[("33333333000133", SESSAO, "01/09/2030")]["todos_servicos"] is False
+    assert linhas[("33333333000133", SESSAO, "01/09/2030")]["data_procuracao"] == "2026-03-15"     # COALESCE
+    assert any(k[0] == "44444444000144" for k in linhas)                                         # inserida
+    assert linhas[("22222222000122", SESSAO, "30/11/2026")]["nome_empresa"] == "CARVALHO (MUDADO POR OUTRO)"
+
+    # Não grava duas vezes; a tela mostra o que já foi gravado
+    de_novo = client.post(url, headers=H, json={"itens": [delta], "confirmar": True}).json()
+    assert de_novo["itens"][0]["resultado"] == "ja_gravado"
+    res = client.get(f"/api/rpa-proc/execucoes/{exec_id}/resultados", headers=H).json()["resultados"]
+    assert res[delta]["aplicado"]["por"] == "Pedro" and res[delta]["aplicado"]["diario"] == diario_id
+
+    # Diário de desfazer
+    d = client.get(f"/api/rpa-proc/desfazer/{diario_id}", headers=H).json()
+    assert d["diario"]["tipo"] == "aplicacao" and d["diario"]["simulacao"] == exec_id and d["diario"]["por"] == "Pedro"
+    assert d["diario"]["gravacoes"] == 2 and d["diario"]["inseridas"] == 1
+    entradas = {e["documento"]: e for e in d["entradas"]}
+    assert entradas["33.333.333/0001-33"]["antes"]["todos_servicos"] is True        # como era
+    assert entradas["33.333.333/0001-33"]["depois"]["todos_servicos"] is False      # como ficou
+    assert entradas["44.444.444/0001-44"]["acao"] == "inseriu"
+
+    # Outro processo mexe na linha inserida: o desfazer não passa por cima dela
+    chave_novo = next(k for k in linhas if k[0] == "44444444000144")
+    linhas[chave_novo]["origem"] = "RPA"
+    previa = client.post(f"/api/rpa-proc/desfazer/{diario_id}", headers=H, json={}).json()
+    por = {i["documento"]: i["resultado"] for i in previa["itens"]}
+    assert por == {"33.333.333/0001-33": "restaurar", "44.444.444/0001-44": "conflito"}
+    sql = client.get(f"/api/rpa-proc/desfazer/{diario_id}/sql", headers=H)
+    assert sql.status_code == 200 and "BEGIN;" in sql.text and "COMMIT;" in sql.text
+    assert "DELETE FROM cnpj_certificados WHERE cnpj = '44444444000144'" in sql.text
+    assert "UPDATE cnpj_certificados SET" in sql.text and "AND origem = 'APLOGIN'" in sql.text
+
+    feito = client.post(f"/api/rpa-proc/desfazer/{diario_id}", headers=H, json={"confirmar": True}).json()
+    assert feito["contagem"] == {"ok": 1, "conflito": 1}
+    assert linhas[("33333333000133", SESSAO, "01/09/2030")] == original[("33333333000133", SESSAO, "01/09/2030")]
+    assert chave_novo in linhas                                             # conflito: ficou
+    assert client.get(f"/api/rpa-proc/desfazer/{diario_id}", headers=H).json()["diario"]["desfeitas"] == 1
+
+    # Volta ao estado do começo do teste para os próximos
+    linhas.pop(chave_novo)
+    linhas[("22222222000122", SESSAO, "30/11/2026")]["nome_empresa"] = "CARVALHO INDUSTRIA LTDA"
+    assert linhas == original
+
+
+def test_gravar_so_de_simulacao(client):
+    assert client.post("/api/rpa-proc/execucoes/nao-existe/gravar", headers=H, json={"itens": [0]}).status_code == 409
+    assert client.post("/api/rpa-proc/desfazer/nao-existe", headers=H, json={}).status_code == 409
+    assert client.get("/api/rpa-proc/desfazer/nao-existe/sql", headers=H).status_code == 404
 
 
 def test_segunda_simulacao_usa_o_cache(client):
@@ -199,7 +286,9 @@ def test_producao_grava_e_valida_so_cnpj(client):
     r = client.put("/api/rpa-proc/config", headers=H,
                    json={"modo": "producao", "validar_em_analise": True, "usuario": "teste"})
     assert r.status_code == 200
+    EXECS["antes_producao"] = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
     e, ev, res = _executar(client, reprocessar=True)
+    EXECS["producao"] = e["id"]
     assert e["status"] == "concluida", e
     k = e["contagem"]
     assert k["validados"] == 1 and k["erros"] == 0, k
@@ -215,3 +304,38 @@ def test_producao_grava_e_valida_so_cnpj(client):
     assert linhas[("55555555000155", SESSAO, "04/12/2030")]["servicos"] == ["TODOS"]   # protegido
     assert any(x["nivel"] == "acao" and "VALIDADO no portal" in x["mensagem"] for x in ev)
     client.put("/api/rpa-proc/config", headers=H, json={"modo": "simulacao", "validar_em_analise": False})
+
+
+def test_desfazer_execucao_de_producao(client):
+    exec_id = EXECS["producao"]
+    diarios = {d["id"]: d for d in client.get("/api/rpa-proc/desfazer", headers=H).json()["diarios"]}
+    d = diarios[exec_id]
+    assert d["tipo"] == "execucao" and d["gravacoes"] == 10            # 9 upserts + o status Ativa do Validar
+    entradas = client.get(f"/api/rpa-proc/desfazer/{exec_id}", headers=H).json()["entradas"]
+    status = [e for e in entradas if e["op"] == "status"]
+    assert len(status) == 1 and status[0]["antes"]["status_procuracao"] == "Em Análise"
+    assert status[0]["depois"]["status_procuracao"] == "Ativa"
+    previa = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
+    assert set(previa["contagem"]) <= {"restaurar", "apagar"}, previa["contagem"]
+    feito = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={"confirmar": True, "usuario": "Pedro"}).json()
+    assert set(feito["contagem"]) == {"ok"} and feito["contagem"]["ok"] == 10, feito["contagem"]
+    assert BancoMemoria.linhas == EXECS["antes_producao"]                 # banco exatamente como antes
+    de_novo = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
+    assert de_novo["itens"] == []                                        # nada mais a desfazer
+    ev = client.get("/api/rpa-proc/eventos", headers=H, params={"limite": 5000}).json()["eventos"]
+    assert any("Pedro" in x["mensagem"] and f"diário {exec_id}" in x["mensagem"] for x in ev)
+
+
+def test_producao_nao_grava_sem_ler_o_antes(client, monkeypatch):
+    def falha(*_a, **_k):
+        raise RuntimeError("banco fora do ar")
+    monkeypatch.setattr(BancoMemoria, "ler", falha)
+    client.put("/api/rpa-proc/config", headers=H, json={"modo": "producao", "validar_em_analise": False})
+    antes = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
+    try:
+        e, ev, res = _executar(client, reprocessar=True, fases=["Cancelada"])
+    finally:
+        client.put("/api/rpa-proc/config", headers=H, json={"modo": "simulacao"})
+    assert e["contagem"]["gravados"] == 0 and e["contagem"]["erros"] >= 1, e["contagem"]
+    assert BancoMemoria.linhas == antes
+    assert all(not r["gravado"] and "não deu para ler" in (r["erro"] or "") for r in res)

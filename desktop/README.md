@@ -119,6 +119,20 @@ procurados e não encontrados.
 - **Resultados:** cada procuração processada, com os serviços, a data da procuração e o que aconteceu
   no banco: gravado, inseriria, atualizaria (quais campos) ou igual. Clicar mostra a linha completa.
 
+- **Gravar selecionados no banco...** (em *Resultados* de uma **simulação**)
+  - Marque os itens (Ctrl ou Shift para vários) e clique no botão.
+  - A prévia mostra o que vai mudar agora em cada um. Clicar num item mostra os campos: no banco agora → vai ficar.
+  - Mostra também os **conflitos**: linhas que mudaram no banco depois da simulação.
+  - Ao confirmar, grava. Os itens ficam marcados como "✓ GRAVADO à mão por Fulano", e tudo entra na sub-aba
+    *Desfazer*.
+  - O Validar do portal não é feito por aqui.
+- **Desfazer:** cada execução em produção e cada "gravar selecionados" vira um diário.
+  - Escolha um diário para ver as gravações. Clicar numa mostra cada campo: como era → como ficou.
+  - **Desfazer selecionadas...** ou **Desfazer tudo...** sempre mostram uma prévia antes:
+    - linhas que voltam ao que eram;
+    - linhas que são apagadas (tinham sido inseridas);
+    - **conflitos** (a linha mudou depois do aplogin e fica como está).
+  - **Salvar SQL de desfazer...** gera o script para rodar no SQL Editor do Supabase, sem o aplogin.
 - **Logs:** log técnico de **tudo** que roda na API, ao vivo. Inclui:
   - o passo a passo do RPA: página aberta, aba, filtro, paginação, modal, por qual via o PDF chegou, método de
     leitura (fitz, pypdf ou OCR) e quantos caracteres, tempo de cada etapa;

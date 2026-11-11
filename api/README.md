@@ -155,13 +155,25 @@ repo `Grupo-Studio/aplogs`, porta 3070) e aparece lá como **RPA Procurações E
 | A cada | O que vai |
 |---|---|
 | 5 s | Logs novos do log técnico (nível ≥ `APLOGS_NIVEL_LOG`, padrão INFO) e os jobs que mudaram: execuções do RPA Proc (com progresso por certificado) e leituras de certificado |
-| 30 s (`APLOGS_INTERVALO_S`) | Heartbeat com sessões ativas, fila de CNPJ e estado do RPA Proc; a fila `busca_cnpj`; os problemas atuais |
+| 30 s (`APLOGS_INTERVALO_S`) | Heartbeat com a **rotina do RPA Proc**, sessões ativas e fila de CNPJ; a fila `busca_cnpj`; os problemas atuais |
+| Ao salvar a configuração do RPA Proc | Heartbeat e problemas na hora (≤ 5 s). A mudança vai para os logs com quem mudou (nome do app ou da web) |
 | Ao desligar | Os logs que faltam e um heartbeat `parando` (a aplogs entende que foi desligamento, não queda) |
 
-- **Problemas** (envio de estado: o que some é resolvido sozinho na aplogs): `sessao:<id>` para cada certificado
-  inativo ou sem login (aviso), `rpa_proc:execucao` quando a última execução falhou (erro) e
-  `rpa_proc:erros_itens` quando ela terminou com itens com erro (aviso).
-- **Status:** `degradado` quando nenhuma sessão está ativa ou a última execução do RPA Proc falhou; `ok` no resto.
+- **Rotina no card da aplogs:** `rpa_proc.ligado`, `modo`, `janela`, `proxima_execucao`, `ultima_execucao`, mais
+  as sessões ativas. O detalhe do serviço (JSON do heartbeat) traz a rotina completa em `rpa_proc.rotina`
+  (intervalo, fases, certificados, validar Em Análise, proteger serviços, origem) e o resumo da última execução.
+  A rotina continua sendo configurada só no aplogin (app ou web): a aplogs só mostra e vigia.
+- **Problemas** (envio de estado: o que some é resolvido sozinho na aplogs):
+  - `sessao:<id>`: certificado inativo ou sem login (aviso).
+  - `rpa_proc:execucao`: a última execução falhou (erro).
+  - `rpa_proc:erros_itens`: a última execução terminou com itens com erro (aviso).
+  - Só com o RPA **ligado**, os problemas da rotina:
+    - `rpa_proc:agendador`: o laço que dispara as execuções parou há mais de 2 min (crítico).
+    - `rpa_proc:atrasada`: a janela está aberta e a execução agendada não começou depois do intervalo + 10 min (erro).
+    - `rpa_proc:sem_sessao`: certificados da rotina sem sessão ativa, que vão ser pulados (aviso).
+- **Status:** `degradado` quando nenhuma sessão está ativa, quando a última execução do RPA Proc falhou ou quando
+  a rotina tem problema de erro/crítico; `ok` no resto.
+- Mudanças de configuração, parada pedida e limpeza de cache vão para os logs (módulo `rpa_proc`) com quem fez.
   Se a API parar de mandar heartbeat, a aplogs marca **offline** e abre um problema crítico.
 - Se a aplogs estiver fora, a API segue normal: os envios falham em silêncio (um aviso no log) e os logs vão
   quando ela voltar, enquanto estiverem no buffer de memória.

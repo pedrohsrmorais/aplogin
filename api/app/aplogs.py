@@ -8,9 +8,13 @@ Liga sozinho quando APLOGS_URL e APLOGS_KEY estão no .env. O que é enviado:
 
   a cada 5 s           logs novos (do log técnico em memória, nível >= APLOGS_NIVEL_LOG)
                        jobs que mudaram: execuções do RPA Proc (com progresso) e leituras de certificado
-  a cada INTERVALO     heartbeat: status + sessões ativas, fila de CNPJ e situação do RPA Proc
+  a cada INTERVALO     heartbeat: status + a ROTINA do RPA Proc (ligado, modo, janela, intervalo,
+                       fases, certificados, próxima execução, última execução), sessões ativas e fila
                        fila "busca_cnpj" (na fila / rodando / concluídos / erros)
-                       problemas (envio de estado): sessões inativas e falhas do RPA Proc
+                       problemas (envio de estado): sessões inativas, falhas do RPA Proc e da rotina
+                       (agendador parado, execução agendada que não começou, certificados da rotina
+                       sem sessão ativa)
+  ao mudar a rotina    heartbeat + problemas na hora (≤ 5 s); a mudança, com quem mudou, vai nos logs
   ao desligar          logs pendentes + heartbeat "parando" (a aplogs entende que não foi queda)
 
 Nada aqui pode atrapalhar a API: os envios rodam numa thread, com timeout curto, e qualquer
@@ -41,11 +45,17 @@ _estado = {
     "conectado": None,         # None = ainda não tentou
     "ultimo_envio": None,
     "ultimo_erro": None,
+    "forcar_completo": False,  # a rotina do RPA mudou: manda heartbeat/problemas no próximo tick
 }
 
 
 def ativo() -> bool:
     return bool(config.APLOGS_URL and config.APLOGS_KEY)
+
+
+def avisar_mudanca():
+    """Chamado quando a configuração do RPA Proc muda: a aplogs recebe a rotina nova em até TICK_S."""
+    _estado["forcar_completo"] = True
 
 
 def situacao() -> dict:
@@ -93,33 +103,62 @@ def _rpa():
     return agendador, registro
 
 
+def _data_curta(iso: str | None) -> str | None:
+    """'2026-11-11T15:05:00' (ou com fuso) → '11/11 15:05' na hora local, para o card da aplogs."""
+    if not iso:
+        return None
+    try:
+        d = datetime.fromisoformat(iso)
+        if d.tzinfo:
+            d = d.astimezone().replace(tzinfo=None)
+        return d.strftime("%d/%m %H:%M")
+    except ValueError:
+        return iso
+
+
 def montar_heartbeat(status_override: str | None = None) -> dict:
+    """Os campos simples de 'dados' aparecem no card da aplogs (os 8 primeiros, até 2 níveis):
+    por isso a rotina do RPA vem primeiro, com o resumo, e o detalhe vai em rpa_proc.rotina."""
     sessoes = _sessoes()
     ativas = [c["nome"] for c, s in sessoes if s.get("status") == "active"]
     inativas = [c["nome"] for c, s in sessoes if s.get("status") != "active"]
-    dados = {
-        "sessoes": {"ativas": len(ativas), "total": len(sessoes), "inativas": inativas},
-        "fila_cnpj": jobs.contagem(),
-    }
-    status, partes = "ok", [f"{len(ativas)}/{len(sessoes)} sessões ativas"]
+    dados = {}
+    status, partes = "ok", []
     try:
         agendador, registro = _rpa()
-        cfg = agendador.config()
+        rotina = agendador.resumo_rotina()
         exec_atual = agendador.rodando()
         ultima = next(iter(registro.execucoes(1)), None)
         dados["rpa_proc"] = {
-            "ligado": cfg.get("ligado"), "modo": cfg.get("modo"),
+            "ligado": rotina["ligado"], "modo": rotina["modo"], "janela": rotina["janela"],
+            "proxima_execucao": _data_curta(rotina["proxima_execucao"]),
+            "ultima_execucao": (f"{ultima.get('status')} {_data_curta(ultima.get('fim') or ultima.get('inicio'))}"
+                                if ultima else None),
             "rodando": exec_atual.id if exec_atual else None,
-            "proxima_execucao": agendador.proxima_execucao(),
-            "ultima_execucao": ultima.get("status") if ultima else None,
+            "rotina": rotina,
+            "ultima": ({"id": ultima["id"], "origem": ultima.get("origem"), "modo": ultima.get("modo"),
+                        "status": ultima.get("status"), "inicio": ultima.get("inicio"), "fim": ultima.get("fim"),
+                        "contagem": ultima.get("contagem")} if ultima else None),
         }
+        if rotina["ligado"]:
+            partes.append(f"RPA ligado · {rotina['modo'].upper()} · janela {rotina['janela']}"
+                          + (f" · próxima {_data_curta(rotina['proxima_execucao'])}" if rotina["proxima_execucao"] else ""))
+        else:
+            partes.append("RPA desligado")
         if exec_atual:
             partes.append("RPA Proc rodando")
         if ultima and ultima.get("status") == "erro":
             status = "degradado"
             partes.append("última execução do RPA Proc falhou")
+        graves = [p for p in agendador.saude() if p["severidade"] in ("erro", "critico")]
+        if graves:
+            status = "degradado"
+            partes += [p["titulo"] for p in graves]
     except Exception:
         logger.debug("[aplogs] sem dados do RPA Proc", exc_info=True)
+    dados["sessoes"] = {"ativas": len(ativas), "total": len(sessoes), "inativas": inativas}
+    dados["fila_cnpj"] = jobs.contagem()
+    partes.insert(0, f"{len(ativas)}/{len(sessoes)} sessões ativas")
     if sessoes and not ativas:
         status = "degradado"
         partes.append("nenhuma sessão ativa")
@@ -167,6 +206,7 @@ def montar_problemas() -> dict:
                               "descricao": f"Execução {ultima['id']} ({ultima.get('status')}). "
                                            "Veja os logs do módulo rpa_proc e a sub-aba Logs do app.",
                               "dados": {"execucao": ultima["id"], "erros": erros}})
+        problemas += _agendador.saude()          # rotina: agendador parado, atrasada, certificados sem sessão
     except Exception:
         logger.debug("[aplogs] sem problemas do RPA Proc", exc_info=True)
     return {"sincronizar": ["sessao:", "rpa_proc:"], "problemas": problemas}
@@ -279,7 +319,8 @@ async def _loop():
     relogio = asyncio.get_running_loop().time
     while True:
         try:
-            if relogio() >= proximo:
+            if relogio() >= proximo or _estado["forcar_completo"]:
+                _estado["forcar_completo"] = False
                 await ciclo_completo()
                 proximo = relogio() + config.APLOGS_INTERVALO_S
             await ciclo_rapido()

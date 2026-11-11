@@ -66,6 +66,15 @@ def _resumo_contagem(e: dict) -> str:
             + (f" · sem comparação {k['sem_comparacao']}" if k.get("sem_comparacao") else ""))
 
 
+
+def _texto_aplogs(a: dict | None) -> str:
+    """Linha do painel: a rotina e as execuções vão para a aplogs?"""
+    if not a or not a.get("ativo"):
+        return "aplogs: desligada (APLOGS_URL e APLOGS_KEY no .env da API)"
+    if a.get("conectado") is False:
+        return f"aplogs: SEM CONEXÃO com {a.get('url')} (tentando de novo)"
+    return f"aplogs: {'conectada' if a.get('conectado') else 'conectando'} — {a.get('url')}"
+
 class PaginaRpaProc:
     """Mixin da janela principal (App)."""
 
@@ -344,7 +353,7 @@ class PaginaRpaProc:
         self._rpa_infra.configure(text=(
             f"Banco: {banco}\nOCR (PDF escaneado): {st.get('ocr_versao') or 'indisponível'}\n"
             f"Janela {cfg['janela_inicio']}–{cfg['janela_fim']} ({'aberta' if st.get('janela_aberta') else 'fechada'} "
-            f"agora) · intervalo {cfg['intervalo_min']} min"))
+            f"agora) · intervalo {cfg['intervalo_min']} min\n{_texto_aplogs(st.get('aplogs'))}"))
 
     def _rpa_preencher_config(self, forcar: bool = False):
         st = self._rpa["status"]
@@ -440,7 +449,7 @@ class PaginaRpaProc:
             return self.status("Nenhuma execução do RPA Proc rodando.")
         if not messagebox.askyesno("Parar", "Parar a execução atual do RPA Proc (no próximo item)?"):
             return
-        self.em_thread(lambda: self.api._req("POST", "/rpa-proc/parar", timeout=15),
+        self.em_thread(lambda: self.api._req("POST", "/rpa-proc/parar", params={"usuario": self._usuario}, timeout=15),
                        lambda _r, e: self.status(f"Erro: {e}" if e else "Parada pedida."))
 
     def _rpa_limpar_cache(self, modo: str):

@@ -113,3 +113,70 @@ def test_sem_conexao_nao_quebra(monkeypatch):
     asyncio.run(aplogs.ciclo_completo())
     asyncio.run(aplogs.ciclo_rapido())
     assert aplogs._estado["conectado"] is False and aplogs.situacao()["ultimo_erro"]
+
+
+# ── Rotina do RPA Proc na aplogs ─────────────────────────────────────────────
+
+@pytest.fixture()
+def rotina(monkeypatch):
+    """Configuração do RPA em memória (não mexe no config.json de outros testes)."""
+    from app.rpa_proc import agendador, registro
+    registro.carregar()
+    original = dict(agendador.config())
+    monkeypatch.setattr(agendador, "_arquivo", lambda: registro.pasta() / "config_teste_aplogs.json")
+    yield agendador
+    agendador._cfg = original
+    agendador._ultimo_tick = None
+
+
+def test_heartbeat_leva_a_rotina(fake_aplogs, rotina):
+    rotina._cfg = {**rotina.config(), "ligado": True, "modo": "simulacao", "janela_inicio": "14:00",
+                   "janela_fim": "17:00", "intervalo_min": 60, "certificados": [2, 3]}
+    hb = aplogs.montar_heartbeat()
+    rpa = hb["dados"]["rpa_proc"]
+    assert rpa["ligado"] is True and rpa["modo"] == "simulacao" and rpa["janela"] == "14:00–17:00"
+    assert rpa["rotina"]["intervalo_min"] == 60 and len(rpa["rotina"]["certificados"]) == 2
+    assert list(hb["dados"])[0] == "rpa_proc"            # o card da aplogs mostra a rotina primeiro
+    assert "RPA ligado · SIMULACAO · janela 14:00–17:00" in hb["mensagem"]
+    rotina._cfg = {**rotina._cfg, "ligado": False}
+    assert "RPA desligado" in aplogs.montar_heartbeat()["mensagem"]
+
+
+def test_saude_da_rotina(rotina):
+    from datetime import datetime, timedelta
+    from app.rpa_proc import registro
+    store.preparar_diretorios()
+    store.gravar(1, {"id": 1, "status": "active", "cookies": [{"name": "x"}]})
+    store.gravar(2, {"id": 2, "status": "inactive"})
+    rotina._cfg = {**rotina.config(), "ligado": False}
+    assert rotina.saude() == []                                   # desligado: nada a vigiar
+
+    rotina._cfg = {**rotina._cfg, "ligado": True, "janela_inicio": "00:00", "janela_fim": "00:00",
+                   "intervalo_min": 30, "certificados": [1, 2]}
+    rotina._ultimo_tick = None
+    chaves = {p["chave"]: p for p in rotina.saude()}
+    assert chaves["rpa_proc:agendador"]["severidade"] == "critico"
+    assert chaves["rpa_proc:sem_sessao"]["dados"]["certificados"] == [certificados.obter(2)["nome"]]
+
+    agora = datetime.now()
+    rotina._ultimo_tick = agora
+    fim_antigo = (agora - timedelta(hours=3)).astimezone().isoformat()
+    exec_id = "20000101-000000-test"
+    registro.nova_execucao({"id": exec_id, "origem": "agendada", "status": "concluida", "inicio": fim_antigo,
+                            "fim": fim_antigo, "contagem": {}})
+    try:
+        chaves = {p["chave"] for p in rotina.saude(agora)}
+        assert "rpa_proc:atrasada" in chaves and "rpa_proc:agendador" not in chaves
+    finally:
+        registro._execucoes.pop(exec_id, None)
+
+
+def test_mudanca_de_config_vai_para_os_logs(fake_aplogs, rotina):
+    aplogs._estado["forcar_completo"] = False
+    rotina.atualizar_config({"intervalo_min": rotina.config()["intervalo_min"] + 7}, usuario="Pedro (web)")
+    asyncio.run(aplogs.ciclo_rapido())
+    enviados = [l for lote in _por_rota("logs") for l in lote["logs"]]
+    assert any("Configuração alterada por Pedro (web)" in l["mensagem"] and l["modulo"] == "rpa_proc"
+               for l in enviados)
+    aplogs.avisar_mudanca()
+    assert aplogs._estado["forcar_completo"] is True

@@ -17,10 +17,11 @@ Rotas do RPA Proc (/api/rpa-proc/...). Todas exigem o x-api-secret.
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from .. import aplogs
 from . import agendador, depuracao, registro
 
 router = APIRouter(prefix="/api/rpa-proc", tags=["rpa_proc"])
@@ -47,28 +48,34 @@ class PedidoExecucao(BaseModel):
     usuario: str | None = None
 
 
+def _quem(request: Request, informado: str | None) -> str | None:
+    """Na web, o nome vem da sessão (cookie assinado), não do corpo do pedido."""
+    nome = getattr(request.state, "usuario_web", None)
+    return f"{nome} (web)" if nome else informado
+
+
 @router.get("/status")
 async def status():
-    return {"ok": True, **agendador.status()}
+    return {"ok": True, **agendador.status(), "aplogs": aplogs.situacao()}
 
 
 @router.put("/config")
-async def configurar(cfg: Config):
+async def configurar(cfg: Config, request: Request):
     dados: dict[str, Any] = cfg.model_dump(exclude_none=True)
-    usuario = dados.pop("usuario", None)
+    usuario = _quem(request, dados.pop("usuario", None))
     try:
-        novo = agendador.atualizar_config(dados)
+        novo = agendador.atualizar_config(dados, usuario)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if usuario:
-        registro.evento(f"Configuração salva por {usuario}.", tipo="config")
+    aplogs.avisar_mudanca()          # a aplogs recebe a rotina nova no próximo ciclo (≤ 5 s)
     return {"ok": True, "config": novo}
 
 
 @router.post("/executar", status_code=202)
-async def executar(p: PedidoExecucao):
+async def executar(p: PedidoExecucao, request: Request):
+    usuario = _quem(request, p.usuario)
     try:
-        info = agendador.iniciar_execucao("manual" + (f" ({p.usuario})" if p.usuario else ""),
+        info = agendador.iniciar_execucao("manual" + (f" ({usuario})" if usuario else ""),
                                           p.certificados, p.fases, p.reprocessar)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
@@ -76,8 +83,8 @@ async def executar(p: PedidoExecucao):
 
 
 @router.post("/parar")
-async def parar():
-    return {"ok": True, "parando": agendador.parar()}
+async def parar(request: Request, usuario: str | None = None):
+    return {"ok": True, "parando": agendador.parar(_quem(request, usuario))}
 
 
 @router.get("/execucoes")

@@ -411,7 +411,14 @@ function renderRpaStatus(st) {
   $("#rpa-estado").textContent = t;
   const banco = { postgres: "Postgres (DB_*)", supabase_rest: "Supabase REST", memoria: "memória (teste)" }[st.banco] || "NÃO configurado — só simulação sem comparar";
   $("#rpa-infra").textContent = `Banco: ${banco}\nOCR (PDF escaneado): ${st.ocr_versao || "indisponível"}\n`
-    + `Janela ${cfg.janela_inicio}–${cfg.janela_fim} (${st.janela_aberta ? "aberta" : "fechada"} agora) · intervalo ${cfg.intervalo_min} min`;
+    + `Janela ${cfg.janela_inicio}–${cfg.janela_fim} (${st.janela_aberta ? "aberta" : "fechada"} agora) · intervalo ${cfg.intervalo_min} min\n`
+    + textoAplogs(st.aplogs);
+}
+
+function textoAplogs(a) {
+  if (!a || !a.ativo) return "aplogs: desligada (APLOGS_URL e APLOGS_KEY no .env da API)";
+  if (a.conectado === false) return `aplogs: SEM CONEXÃO com ${a.url} (tentando de novo)`;
+  return `aplogs: ${a.conectado ? "conectada" : "conectando"} — ${a.url}`;
 }
 
 function preencherConfig() {

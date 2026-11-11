@@ -13,12 +13,16 @@ Tudo que o RPA Proc faz fica registrado em DATA_DIR/rpa_proc/:
 """
 
 import json
+import logging
 import os
 import threading
 from collections import deque
 from datetime import datetime, timezone
 
 from .. import config
+
+logger = logging.getLogger("rpa_proc")
+_NIVEL_LOG = {"aviso": logging.WARNING, "erro": logging.ERROR}
 
 MAX_EVENTOS_MEMORIA = 20000
 MAX_EXECUCOES = 300
@@ -95,6 +99,10 @@ def evento(mensagem: str, nivel: str = "info", tipo: str = "geral", execucao: st
                 f.write(json.dumps(ev, ensure_ascii=False) + "\n")
         except OSError:
             pass
+    if execucao is None:
+        # Eventos fora de uma execução (configuração, cache) também vão para o log técnico e, por ele,
+        # para a aplogs. Os de execução já são logados pelo executor.
+        logger.log(_NIVEL_LOG.get(nivel, logging.INFO), mensagem)
     return ev
 
 

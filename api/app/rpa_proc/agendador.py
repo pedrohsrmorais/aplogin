@@ -40,6 +40,9 @@ _cfg: dict | None = None
 _atual: Execucao | None = None
 _tarefa_loop: asyncio.Task | None = None
 _tarefa_exec: asyncio.Task | None = None
+_ultimo_tick: datetime | None = None          # última volta do laço do agendador (vigia da aplogs)
+
+TOLERANCIA_ATRASO_MIN = 10                    # rotina ligada e janela aberta, mas sem começar há esse tempo além do intervalo
 
 
 def _arquivo():
@@ -64,7 +67,7 @@ def _hhmm(v: str) -> tuple[int, int]:
     return h, m
 
 
-def atualizar_config(novos: dict) -> dict:
+def atualizar_config(novos: dict, usuario: str | None = None) -> dict:
     cfg = {**config()}
     for k, v in novos.items():
         if k not in PADRAO or v is None:
@@ -87,8 +90,10 @@ def atualizar_config(novos: dict) -> dict:
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, _arquivo())
     if mudou:
-        registro.evento("Configuração alterada: " + "; ".join(f"{k}: {a} → {b}" for k, (a, b) in mudou.items()),
-                        tipo="config", nivel="aviso" if "modo" in mudou or "validar_em_analise" in mudou else "info")
+        registro.evento(f"Configuração alterada{f' por {usuario}' if usuario else ''}: "
+                        + "; ".join(f"{k}: {a} → {b}" for k, (a, b) in mudou.items()),
+                        tipo="config", nivel="aviso" if "modo" in mudou or "validar_em_analise" in mudou else "info",
+                        dados={"usuario": usuario, "mudou": mudou})
     return cfg
 
 
@@ -140,18 +145,21 @@ def iniciar_execucao(origem: str, certificados_ids=None, fases=None, reprocessar
     return _atual.info
 
 
-def parar() -> bool:
+def parar(usuario: str | None = None) -> bool:
     ex = rodando()
     if not ex:
         return False
     ex.parar_pedido.set()
-    registro.evento(f"Parada pedida para a execução {ex.id} (para no próximo item).", nivel="aviso",
-                    tipo="execucao", execucao=ex.id)
+    msg = f"Parada pedida{f' por {usuario}' if usuario else ''} para a execução {ex.id} (para no próximo item)."
+    logger.warning(f"[{ex.id}] {msg}")
+    registro.evento(msg, nivel="aviso", tipo="execucao", execucao=ex.id)
     return True
 
 
 async def _loop():
+    global _ultimo_tick
     while True:
+        _ultimo_tick = datetime.now()
         try:
             cfg = config()
             if cfg["ligado"] and not rodando() and janela_aberta():
@@ -180,6 +188,69 @@ async def encerrar():
             await asyncio.wait_for(asyncio.shield(_tarefa_exec), 20)
         except Exception:
             pass
+
+
+def _certificados_da_rotina() -> list[dict]:
+    escolhidos = set(config()["certificados"])
+    return [c for c in certificados.listar() if not escolhidos or c["id"] in escolhidos]
+
+
+def saude(agora: datetime | None = None) -> list[dict]:
+    """Problemas da ROTINA agendada (vão para a aplogs). Só com o RPA ligado; vazio = tudo certo."""
+    from .. import store
+    cfg = config()
+    if not cfg["ligado"]:
+        return []
+    agora = agora or datetime.now()
+    problemas = []
+    if _ultimo_tick is None or agora - _ultimo_tick > timedelta(minutes=2):
+        problemas.append({
+            "chave": "rpa_proc:agendador", "severidade": "critico",
+            "titulo": "RPA Proc ligado, mas o agendador está parado",
+            "descricao": "O laço que dispara as execuções agendadas não roda há mais de 2 minutos"
+                         + (f" (última volta {_ultimo_tick:%d/%m %H:%M})" if _ultimo_tick else " (não iniciou)")
+                         + ". Reinicie o container (docker compose restart receita-api) e veja os logs do módulo rpa_proc.",
+        })
+    elif janela_aberta(agora) and not rodando():
+        fim = _ultimo_fim()
+        limite = timedelta(minutes=cfg["intervalo_min"] + TOLERANCIA_ATRASO_MIN)
+        inicio_janela = agora.replace(hour=_hhmm(cfg["janela_inicio"])[0], minute=_hhmm(cfg["janela_inicio"])[1],
+                                      second=0, microsecond=0)
+        if inicio_janela > agora:                 # janela que atravessa a meia-noite (ex.: 22:00–06:00)
+            inicio_janela -= timedelta(days=1)
+        if fim and agora - fim > limite and agora - inicio_janela > timedelta(minutes=TOLERANCIA_ATRASO_MIN):
+            problemas.append({
+                "chave": "rpa_proc:atrasada", "severidade": "erro",
+                "titulo": "RPA Proc: a execução agendada não começou",
+                "descricao": f"Janela {cfg['janela_inicio']}–{cfg['janela_fim']} aberta, intervalo de "
+                             f"{cfg['intervalo_min']} min, e a última execução agendada terminou em {fim:%d/%m %H:%M}. "
+                             "Veja os logs do módulo rpa_proc.",
+            })
+    sem_sessao = [c["nome"] for c in _certificados_da_rotina() if store.ler(c["id"]).get("status") != "active"]
+    if sem_sessao:
+        problemas.append({
+            "chave": "rpa_proc:sem_sessao", "severidade": "aviso",
+            "titulo": f"RPA Proc vai pular {len(sem_sessao)} certificado(s) sem sessão ativa",
+            "descricao": ", ".join(sem_sessao) + " — faça o login no app desktop (aba Sessões) para entrarem na rotina.",
+            "dados": {"certificados": sem_sessao},
+        })
+    return problemas
+
+
+def resumo_rotina() -> dict:
+    """A rotina como está configurada, para a aplogs (heartbeat)."""
+    cfg = config()
+    escolhidos = set(cfg["certificados"])
+    return {
+        "ligado": cfg["ligado"], "modo": cfg["modo"],
+        "janela": f"{cfg['janela_inicio']}–{cfg['janela_fim']}" if cfg["janela_inicio"] != cfg["janela_fim"] else "dia todo",
+        "janela_aberta": janela_aberta(), "intervalo_min": cfg["intervalo_min"],
+        "validar_em_analise": cfg["validar_em_analise"] and cfg["modo"] == "producao",
+        "fases": cfg["fases"],
+        "certificados": "todos" if not escolhidos else [c["nome"] for c in _certificados_da_rotina()],
+        "proteger_servicos": cfg["proteger_servicos"], "origem": cfg["origem"],
+        "proxima_execucao": proxima_execucao(),
+    }
 
 
 def status() -> dict:

@@ -7,6 +7,28 @@ da Receita Federal e responde **em qual certificado um CNPJ está autorizado** (
 O login não é automatizado: o operador loga pelo app desktop (`desktop/receita_app.py`, ver `desktop/README.md`)
 e o app envia a sessão para a API.
 
+## Interface web
+
+A API também serve uma página com as mesmas operações do app desktop: **`http://<IP da VM>:3068/`**.
+Ela não precisa de serviço novo no Docker.
+
+- **Entrada:** nome + `SECRET_LOGIN`, o mesmo do app (vai no `.env` da API). A conferência é feita no
+  servidor; a senha e o `API_SECRET` nunca vão para o navegador.
+- **Sessão:** um cookie assinado, HttpOnly e restrito ao próprio site, que vale `WEB_SESSAO_HORAS`
+  (padrão 12 h). Ações que mudam algo exigem também o header `X-Web` (proteção contra CSRF).
+- **Tentativas erradas:** 5 seguidas no mesmo IP bloqueiam por 5 minutos.
+- **O que a web faz:**
+  - Sessões: ver o status, Verificar e Verificar todas.
+  - CNPJs: espelho com busca, Buscar todos os CNPJs, procurar de novo.
+  - Procurar: colar ou importar CNPJs, com Forçar.
+  - Fila, ao vivo.
+  - RPA Proc completo: Painel, Execuções, Eventos, Resultados e Logs, com o print dos erros.
+- **Só no app desktop:** login e Capturar sessão, e Usar sessão. Precisam do Chrome com o certificado da
+  máquina do usuário. A rota que entrega os cookies das sessões (`/api/sessions/{id}/credenciais`) continua
+  exigindo o `x-api-secret` e nunca aceita a sessão web.
+
+Arquivos: `app/web.py` (entrada e sessão) e `app/web/` (`index.html`, `app.js`, `estilo.css`, sem build).
+
 ## Fluxo
 
 1. **De manhã:** no app, *Logar inativos* abre um Chrome por certificado. O operador

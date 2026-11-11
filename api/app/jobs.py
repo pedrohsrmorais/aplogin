@@ -294,7 +294,9 @@ def iniciar():
     logger.info(f"[jobs] {len(_workers)} workers de busca prontos")
 
 
-def encerrar():
+async def encerrar():
+    """Cancela os workers e ESPERA eles pararem (antes de a API fechar o navegador)."""
     for t in _workers:
         t.cancel()
+    await asyncio.gather(*_workers, return_exceptions=True)
     _workers.clear()

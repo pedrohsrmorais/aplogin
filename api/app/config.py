@@ -67,3 +67,9 @@ APLOGS_NOME        = os.getenv("APLOGS_NOME", "RPA Procurações Eletrônicas").
 APLOGS_GRUPO       = os.getenv("APLOGS_GRUPO", "Receita").strip() or None
 APLOGS_INTERVALO_S = max(5, _int("APLOGS_INTERVALO_S", 30))                  # heartbeat
 APLOGS_NIVEL_LOG   = os.getenv("APLOGS_NIVEL_LOG", "INFO").strip().upper()   # nível mínimo dos logs enviados
+
+# ── Interface web (http://<IP>:<porta>/) ─────────────────────────────────────
+# Mesma senha de entrada do app desktop. Pode ser o texto (SECRET_LOGIN) ou o hash SHA-256 dele.
+SECRET_LOGIN        = os.getenv("SECRET_LOGIN", "").strip()
+SECRET_LOGIN_SHA256 = os.getenv("SECRET_LOGIN_SHA256", "").strip().lower()
+WEB_SESSAO_HORAS    = max(1, _int("WEB_SESSAO_HORAS", 12))      # depois disso pede o secret de novo

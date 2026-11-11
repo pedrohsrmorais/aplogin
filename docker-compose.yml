@@ -1,7 +1,8 @@
 # Sobe a API de sessões da Receita Federal.
-#   cp .env.example .env    (e troque o API_SECRET)
+#   cp .env.example .env    (troque o API_SECRET e preencha o SECRET_LOGIN)
 #   docker compose up -d --build
 #   docker compose logs -f receita-api
+#   Interface web: http://<IP da VM>:${API_PORT:-3068}/
 services:
   receita-api:
     build: ./api

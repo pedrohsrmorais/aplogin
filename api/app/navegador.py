@@ -6,6 +6,7 @@ sessão ganha um contexto próprio (cookies isolados) que é fechado no final.
 """
 
 import asyncio
+import logging
 import json
 from contextlib import asynccontextmanager
 
@@ -44,11 +45,14 @@ async def iniciar():
 
 
 async def encerrar():
+    """Fecha o navegador ao desligar a API. Erro aqui (ex.: driver já encerrado) só vai para o log."""
     global _pw, _browser
-    if _browser:
-        await _browser.close()
-    if _pw:
-        await _pw.stop()
+    for nome, fechar in (("navegador", _browser.close if _browser else None), ("playwright", _pw.stop if _pw else None)):
+        if fechar:
+            try:
+                await fechar()
+            except Exception as e:
+                logging.getLogger("api").warning(f"Ao desligar, falha ao fechar o {nome}: {e}")
     _browser = _pw = None
 
 

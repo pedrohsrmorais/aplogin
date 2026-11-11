@@ -30,7 +30,8 @@ RE_RECEBIDAS = re.compile(r"Recebidas", re.I)
 RE_DOC       = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|\b\d{14}\b|\b\d{11}\b")
 RE_CNPJ      = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
 RE_DATA      = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
-SITUACOES    = ("ativa", "expirada", "cancelada", "revogada", "pendente", "suspensa", "vencida", "inativa")
+SITUACOES    = ("ativa", "expirada", "cancelada", "revogada", "pendente", "suspensa", "vencida", "inativa",
+                "em analise")
 
 ESPERA_TABELA_S = 20   # depois de clicar em "Recebidas"
 ESPERA_PAGINA_S = 10   # depois de clicar em "próxima página"

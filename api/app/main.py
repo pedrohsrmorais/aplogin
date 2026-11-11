@@ -17,6 +17,7 @@ Toda rota (menos /api/health) exige o header x-api-secret.
 """
 
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from typing import Any
@@ -25,7 +26,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import aplogs, certificados, config, consulta, cookies, espelho, jobs, logs, navegador, session_status, store
+from . import aplogs, certificados, config, consulta, cookies, espelho, jobs, logs, navegador, session_status, store, web
 from .rpa_proc import agendador as rpa_agendador
 from .rpa_proc import rotas as rpa_rotas
 
@@ -65,15 +66,15 @@ async def lifespan(_app: FastAPI):
     finally:
         if tarefa:
             tarefa.cancel()
-        jobs.encerrar()
+        await jobs.encerrar()
         await rpa_agendador.encerrar()
         await aplogs.encerrar()     # avisa a aplogs que foi desligamento normal (não queda)
         await navegador.encerrar()
 
 
-VERSAO   = "2.5.0"
+VERSAO   = "2.6.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs"]
+RECURSOS = ["login", "usar_sessao", "fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "aplogs", "web"]
 
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
@@ -83,14 +84,29 @@ async def _http_erro(_req: Request, exc: HTTPException):
     return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code)
 
 
-def autenticar(x_api_secret: str | None = Header(default=None)):
+def autenticar_app(x_api_secret: str | None = Header(default=None)):
+    """Só o app desktop / integrações (x-api-secret). Usado nas rotas que entregam cookies das sessões."""
     if not x_api_secret:
         raise HTTPException(401, "Header 'x-api-secret' ausente")
-    if x_api_secret != config.API_SECRET:
+    if not hmac.compare_digest(x_api_secret, config.API_SECRET):
         raise HTTPException(401, "Secret inválido")
 
 
+def autenticar(request: Request, x_api_secret: str | None = Header(default=None)):
+    """App desktop (x-api-secret) OU interface web (cookie de sessão de /web/entrar).
+    Pela web, pedidos que mudam algo exigem também o header X-Web: 1 (proteção contra CSRF)."""
+    if x_api_secret:
+        return autenticar_app(x_api_secret)
+    nome = web.usuario(request)
+    if not nome:
+        raise HTTPException(401, "Header 'x-api-secret' ausente (ou sessão web expirada: entre de novo)")
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-web") != "1":
+        raise HTTPException(403, "Pedido web sem o header X-Web")
+    request.state.usuario_web = nome
+
+
 app.include_router(rpa_rotas.router, dependencies=[Depends(autenticar)])
+app.include_router(web.router)          # interface web: / e /web/... (entrada pelo SECRET_LOGIN)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -229,7 +245,7 @@ async def recebidas(chave: str, atualizar: bool = True):
     }
 
 
-@app.get("/api/sessions/{chave}/credenciais", dependencies=[Depends(autenticar)])
+@app.get("/api/sessions/{chave}/credenciais", dependencies=[Depends(autenticar_app)])
 async def credenciais(chave: str):
     """Sessão completa (cookies + storage + user agent) para o app abrir um Chrome já logado
     ("Usar sessão"). Dá acesso à conta do certificado: só com o x-api-secret."""

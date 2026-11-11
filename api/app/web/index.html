@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receita — Sessões e CNPJs</title>
+<link rel="stylesheet" href="/web/estilo.css">
+</head>
+<body>
+
+<!-- Entrada (igual ao app: nome + secret) -->
+<div id="entrada" class="cobertura">
+  <form id="form-entrar" class="caixa-entrada" autocomplete="off">
+    <h2>Sessões da Receita Federal</h2>
+    <p class="fraco">Informe seu nome e o secret para usar.</p>
+    <input id="entrar-nome" placeholder="Seu nome" maxlength="60" required>
+    <input id="entrar-secret" type="password" placeholder="Secret" required>
+    <div id="entrar-erro" class="erro"></div>
+    <button type="submit" class="btn azul largo">Entrar</button>
+  </form>
+</div>
+
+<header class="topo">
+  <h1 id="saudacao">Sessões da Receita Federal</h1>
+  <button id="btn-secret" class="btn cinza">🔑 Secret</button>
+</header>
+
+<div class="corpo">
+  <nav class="lateral">
+    <div class="marca"><b>Receita Federal</b><span class="fraco">Sessões e CNPJs</span></div>
+    <a data-pagina="sessoes">Sessões</a>
+    <a data-pagina="cnpjs">CNPJs</a>
+    <a data-pagina="procurar">Procurar</a>
+    <a data-pagina="fila">Fila <span id="badge-fila" class="badge"></span></a>
+    <a data-pagina="rpa">RPA Proc</a>
+    <div id="api-info" class="api-info fraco"></div>
+  </nav>
+
+  <main>
+    <!-- Sessões -->
+    <section id="pg-sessoes" class="pagina">
+      <div class="barra">
+        <h2>Sessões</h2>
+        <button class="btn azul" id="btn-verificar-todas">Verificar todas</button>
+        <button class="btn" id="btn-sessoes-atualizar">↻ Atualizar</button>
+      </div>
+      <div class="aviso">Login, <b>Capturar sessão</b> e <b>Usar sessão</b> ficam no app desktop: precisam do Chrome
+        com o certificado digital da sua máquina.</div>
+      <div id="lista-sessoes" class="cards"></div>
+    </section>
+
+    <!-- CNPJs (espelho) -->
+    <section id="pg-cnpjs" class="pagina">
+      <div class="barra">
+        <h2>CNPJs</h2>
+        <input id="busca-cnpj" class="busca" placeholder="Buscar por CNPJ/CPF ou nome (empresa ou certificado)">
+        <button class="btn" id="btn-espelho-atualizar">↻ Atualizar</button>
+        <span class="espaco"></span>
+        <button class="btn azul" id="btn-reprocurar">Procurar de novo (forçado) os selecionados</button>
+        <button class="btn verde" id="btn-buscar-todos">Buscar todos os CNPJs...</button>
+      </div>
+      <div id="espelho-info" class="fraco"></div>
+      <div class="tabela-wrap"><table id="tab-cnpjs"><thead><tr>
+        <th class="col-sel"><input type="checkbox" id="sel-todos-cnpjs"></th><th>CNPJ / CPF</th><th>Empresa</th>
+        <th>Certificado</th><th>Validade</th><th>Situação</th><th>Lido do certificado</th><th>Última busca</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <!-- Procurar -->
+    <section id="pg-procurar" class="pagina">
+      <div class="barra"><h2>Procurar CNPJs</h2></div>
+      <p class="fraco">Cole um ou mais CNPJs/CPFs (um por linha, ou separados por vírgula/espaço) ou importe um
+        arquivo. Cada um vira um job na fila; o resultado aparece aqui embaixo assim que fica pronto e a aba CNPJs
+        é atualizada.</p>
+      <textarea id="texto-busca" rows="5"></textarea>
+      <div class="barra">
+        <label class="btn cinza">Importar arquivo... <input type="file" id="arquivo-busca" accept=".txt,.csv" hidden></label>
+        <label><input type="checkbox" id="forcar" checked> Forçar: ler os certificados de novo agora (não usa o
+          que já está na aba CNPJs)</label>
+        <span class="espaco"></span>
+        <button class="btn verde" id="btn-enfileirar">Colocar na fila</button>
+        <button class="btn cinza" id="btn-limpar-minhas">Limpar lista</button>
+      </div>
+      <div id="docs-info" class="fraco">Nenhum documento reconhecido.</div>
+      <div class="tabela-wrap"><table id="tab-minhas"><thead><tr>
+        <th>CNPJ / CPF</th><th>Status</th><th>Certificado</th><th>Empresa</th><th>Validade</th><th>Situação</th><th>Concluído</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <!-- Fila -->
+    <section id="pg-fila" class="pagina">
+      <div class="barra">
+        <h2>Fila</h2><b id="fila-info">—</b><span class="espaco"></span>
+        <button class="btn cinza" id="btn-limpar-concluidos">Limpar concluídos</button>
+      </div>
+      <div class="tabela-wrap"><table id="tab-fila"><thead><tr>
+        <th>#</th><th>CNPJ / CPF ou certificado</th><th>Status</th><th>Forçado</th><th>Pedido por</th>
+        <th>Pedido em</th><th>Duração</th><th>Resultado</th>
+      </tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <!-- RPA Proc -->
+    <section id="pg-rpa" class="pagina">
+      <div class="barra">
+        <h2>RPA Proc</h2><span id="rpa-pill" class="pill">—</span><span class="espaco"></span>
+        <div class="segmentado" id="rpa-subabas">
+          <button data-sub="painel">Painel</button><button data-sub="execucoes">Execuções</button>
+          <button data-sub="eventos">Eventos</button><button data-sub="resultados">Resultados</button>
+          <button data-sub="logs">Logs</button>
+        </div>
+      </div>
+
+      <div id="sub-painel" class="sub">
+        <div class="duas">
+          <div class="cartao">
+            <h3>Configuração</h3>
+            <label class="chave"><input type="checkbox" id="cfg-ligado"> <b>RPA ligado</b> (executa sozinho dentro da janela de horário)</label>
+            <h4>Modo</h4>
+            <div class="segmentado" id="cfg-modo"><button data-modo="simulacao">Simulação</button><button data-modo="producao">Produção</button></div>
+            <p class="fraco">Simulação: faz tudo, mas NÃO grava no banco e NÃO clica em Validar — compara cada procuração
+              com o banco e mostra o que faria. Produção: grava em cnpj_certificados (upsert por CNPJ + certificado + validade).</p>
+            <label><input type="checkbox" id="cfg-validar"> Validar 'Em Análise' no portal (só em Produção)</label>
+            <p class="fraco">Clica em Validar → Confirmar. Só CNPJ, nunca CPF, e só depois de gravado.</p>
+            <div class="linha">Janela de horário: <input id="cfg-ini" class="hora"> até <input id="cfg-fim" class="hora"></div>
+            <div class="linha">Intervalo entre execuções (min): <input id="cfg-intervalo" class="curto"></div>
+            <p class="fraco">Início igual ao fim = o dia todo. Quando a janela fecha, a execução agendada para entre um certificado e outro.</p>
+            <h4>Fases</h4><div id="cfg-fases" class="grade"></div>
+            <h4>Certificados <span class="fraco">(nenhum marcado = todos)</span></h4><div id="cfg-certs" class="grade"></div>
+            <label><input type="checkbox" id="cfg-proteger"> Proteger serviços já gravados</label>
+            <p class="fraco">Se a leitura de agora vier incompleta (ex.: PDF sem texto), não apaga os serviços que já estão no banco.</p>
+            <div class="linha">Valor da coluna 'origem' no banco: <input id="cfg-origem" class="medio"></div>
+            <div class="barra"><button class="btn verde" id="btn-cfg-salvar">Salvar configuração</button>
+              <button class="btn cinza" id="btn-cfg-desfazer">Desfazer alterações</button></div>
+          </div>
+          <div class="cartao">
+            <h3>Estado</h3>
+            <pre id="rpa-estado" class="estado">Carregando...</pre>
+            <pre id="rpa-infra" class="estado fraco"></pre>
+            <label><input type="checkbox" id="rpa-reprocessar"> Reprocessar tudo (ignora o que já foi processado)</label>
+            <div class="barra"><button class="btn azul" id="btn-rpa-executar">▶ Executar agora</button>
+              <button class="btn vermelho" id="btn-rpa-parar">■ Parar</button></div>
+            <p class="fraco">Executar agora roda uma vez, na hora, com a configuração salva (ignora a janela e o
+              liga/desliga). Parar encerra no próximo item.</p>
+            <button class="btn cinza" id="btn-rpa-limpar-cache">Limpar o que a simulação já processou</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-execucoes" class="sub">
+        <p class="fraco">Clique numa execução para abrir os resultados dela.</p>
+        <div class="tabela-wrap"><table id="tab-exec"><thead><tr>
+          <th>Execução</th><th>Início</th><th>Duração</th><th>Origem</th><th>Modo</th><th>Status</th><th>Certificados</th>
+          <th>Processados</th><th>Já em dia</th><th>Resultado</th><th>Erros</th><th>Motivo</th>
+        </tr></thead><tbody></tbody></table></div>
+      </div>
+
+      <div id="sub-eventos" class="sub">
+        <div class="barra">Execução: <select id="ev-exec"><option value="">Todas</option></select>
+          Nível: <select id="ev-nivel"><option value="">todos</option><option>acao</option><option>simulacao</option>
+            <option>aviso</option><option>erro</option><option>info</option></select>
+          <input id="ev-busca" class="busca" placeholder="Filtrar (CNPJ, nome, texto)">
+          <span class="espaco"></span><label><input type="checkbox" id="ev-seguir" checked> Acompanhar ao vivo</label></div>
+        <div class="tabela-wrap" id="wrap-ev"><table id="tab-ev"><thead><tr>
+          <th>Hora</th><th>Nível</th><th>Execução</th><th>Certificado</th><th>Fase</th><th>Documento</th><th>O que aconteceu</th>
+        </tr></thead><tbody></tbody></table></div>
+      </div>
+
+      <div id="sub-resultados" class="sub">
+        <div class="barra">Execução: <select id="res-exec"></select><span id="res-info" class="fraco"></span>
+          <span class="espaco"></span><button class="btn" id="btn-res-atualizar">↻</button></div>
+        <div class="tabela-wrap metade"><table id="tab-res"><thead><tr>
+          <th>Certificado</th><th>Fase</th><th>Documento</th><th>Empresa</th><th>Validade</th><th>Serviços</th>
+          <th>Data proc.</th><th>Banco</th><th>Leitura</th>
+        </tr></thead><tbody></tbody></table></div>
+        <pre id="res-detalhe" class="detalhe">Clique numa procuração para ver a linha completa.</pre>
+      </div>
+
+      <div id="sub-logs" class="sub">
+        <div class="barra">Nível: <select id="log-nivel"><option value="DEBUG">tudo (debug)</option>
+            <option value="INFO">info e acima</option><option value="WARNING">avisos e erros</option>
+            <option value="ERROR">só erros</option></select>
+          Módulo: <select id="log-modulo"><option value="">todos</option></select>
+          <input id="log-busca" class="busca" placeholder="Filtrar (CNPJ, execução, texto)">
+          <span id="log-info" class="fraco"></span><span class="espaco"></span>
+          <button class="btn cinza" id="btn-log-limpar">Limpar tela</button>
+          <label><input type="checkbox" id="log-seguir" checked> Acompanhar ao vivo</label></div>
+        <div class="tabela-wrap" id="wrap-log"><table id="tab-log"><thead><tr>
+          <th>Hora</th><th>Nível</th><th>Módulo</th><th>Mensagem (clique para o detalhe)</th>
+        </tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer id="status" class="status"></footer>
+
+<!-- Modal genérico -->
+<div id="modal" class="cobertura escondido"><div class="caixa-modal">
+  <div class="modal-topo"><h3 id="modal-titulo"></h3><button class="btn cinza" id="modal-fechar">✕</button></div>
+  <div id="modal-corpo"></div>
+</div></div>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

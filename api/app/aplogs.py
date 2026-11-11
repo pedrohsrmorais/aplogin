@@ -14,6 +14,11 @@ Liga sozinho quando APLOGS_URL e APLOGS_KEY estão no .env. O que é enviado:
                        (erro) e certificados com sessões inativas ou sem login (aviso)
   ao desligar          logs pendentes + heartbeat "parando" (a aplogs entende que não foi queda)
 
+Chave da instância (em todo heartbeat): IP da VPS (APLOGS_IP; sem ele, o IP pelo qual chamaram a
+API, e por último o IP local) + repositório (APLOGS_REPOSITORIO), branch e commit (GIT_BRANCH /
+GIT_COMMIT do build). Vão nos campos da aplogs (host, repositorio, branch, commit) e juntos em
+"chave" (no corpo e em dados.chave).
+
 Nada aqui pode atrapalhar a API: os envios rodam numa thread, com timeout curto, e qualquer
 falha só é anotada (uma vez) no log. Se a aplogs ficar fora, os logs esperam no buffer de
 memória (logs.py) e vão quando ela voltar.
@@ -21,6 +26,7 @@ memória (logs.py) e vão quando ela voltar.
 
 
 import asyncio
+import ipaddress
 import json
 import logging
 import socket
@@ -43,7 +49,52 @@ _estado = {
     "ultimo_envio": None,
     "ultimo_erro": None,
     "forcar_completo": False,  # manda heartbeat/problemas no próximo tick
+    "ip_visto": None,          # IP pelo qual chamaram a API (cabeçalho Host)
 }
+
+
+# ── Identificação: IP da VPS + repositório ────────────────────────────────────
+
+def _ip_valido(texto: str | None) -> str | None:
+    try:
+        ip = ipaddress.ip_address((texto or "").strip())
+    except ValueError:
+        return None
+    return str(ip) if ip.version == 4 and not ip.is_loopback and not ip.is_unspecified else None
+
+
+def anotar_host(host: str | None):
+    """Middleware da API: guarda o IP do cabeçalho Host (ex.: '192.168.1.100:3068' → '192.168.1.100')."""
+    ip = _ip_valido((host or "").rsplit(":", 1)[0].strip("[]")) if host else None
+    if ip and ip != _estado["ip_visto"]:
+        _estado["ip_visto"] = ip
+        avisar_mudanca()
+
+
+def _ip_local() -> str | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.1.1", 9))        # UDP: não manda nada, só escolhe a interface
+            return _ip_valido(s.getsockname()[0])
+    except OSError:
+        return None
+
+
+def ip_servidor() -> tuple[str | None, str]:
+    """(ip, de onde veio): APLOGS_IP do .env > IP visto no Host das requisições > IP local."""
+    if config.APLOGS_IP:
+        return config.APLOGS_IP, "APLOGS_IP"
+    if _estado["ip_visto"]:
+        return _estado["ip_visto"], "host da requisição"
+    return _ip_local(), "interface local"
+
+
+def chave() -> dict:
+    """O que identifica ESTA instância na aplogs: IP da VPS + repositório (+ branch/commit)."""
+    ip, origem_ip = ip_servidor()
+    return {"servico": config.APLOGS_SERVICO, "ip": ip, "ip_origem": origem_ip,
+            "repositorio": config.APLOGS_REPOSITORIO or None, "branch": config.GIT_BRANCH,
+            "commit": config.GIT_COMMIT[:12] if config.GIT_COMMIT else None, "hostname": socket.gethostname()}
 
 
 def ativo() -> bool:
@@ -59,7 +110,7 @@ def situacao() -> dict:
     """Para o /api/health."""
     return {"ativo": ativo(), "url": config.APLOGS_URL or None, "servico": config.APLOGS_SERVICO,
             "conectado": _estado["conectado"], "ultimo_envio": _estado["ultimo_envio"],
-            "ultimo_erro": _estado["ultimo_erro"]}
+            "ultimo_erro": _estado["ultimo_erro"], "chave": chave()}
 
 
 def _agora() -> str:
@@ -113,9 +164,15 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
         "reservas": [{"certificado": c["certificado"]["nome"], **r} for c in visao for r in c["reservas"]],
         "esperando": [{"certificado": c["certificado"]["nome"], **e} for c in visao for e in c["esperando"]],
     }
+    ident = chave()
+    dados["chave"] = {"ip": ident["ip"], "repositorio": ident["repositorio"], "branch": ident["branch"],
+                      "commit": ident["commit"]}
     return {
         "versao": _estado["versao"], "grupo": config.APLOGS_GRUPO,
-        "host": socket.gethostname(), "intervalo_s": config.APLOGS_INTERVALO_S,
+        "host": ident["ip"] or ident["hostname"], "ambiente": config.APLOGS_AMBIENTE,
+        "repositorio": ident["repositorio"], "branch": ident["branch"], "commit": config.GIT_COMMIT,
+        "ip": ident["ip"], "chave": ident,
+        "intervalo_s": config.APLOGS_INTERVALO_S,
         "iniciado_em": _estado["iniciado_em"],
         "descricao": "Gerenciador de sessões da Receita Federal: várias sessões por certificado, "
                      "reservadas pelas automações do time (fila de sessões).",

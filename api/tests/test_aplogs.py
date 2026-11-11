@@ -122,3 +122,27 @@ def test_sem_conexao_nao_quebra(monkeypatch):
     asyncio.run(aplogs.ciclo_completo())
     asyncio.run(aplogs.ciclo_rapido())
     assert aplogs._estado["conectado"] is False and aplogs.situacao()["ultimo_erro"]
+
+
+def test_heartbeat_tem_ip_da_vps_e_repositorio(monkeypatch, sessoes_limpas):
+    monkeypatch.setattr(config, "APLOGS_IP", "")
+    monkeypatch.setattr(config, "APLOGS_REPOSITORIO", "Grupo-Studio/aplogin")
+    monkeypatch.setattr(config, "GIT_BRANCH", "portal-receitas-multi-sessions")
+    monkeypatch.setattr(config, "GIT_COMMIT", "d95079dfc6c7a1b39ba2c668cfc0219d47afcef7")
+    aplogs._estado["ip_visto"] = None
+    aplogs.anotar_host("localhost:3068")                  # nome não conta
+    aplogs.anotar_host("192.168.1.100:3068")              # o app/aprap chamou a API pelo IP da VPS
+    hb = aplogs.montar_heartbeat()
+    assert hb["host"] == hb["ip"] == "192.168.1.100"
+    assert hb["repositorio"] == "Grupo-Studio/aplogin" and hb["branch"] == "portal-receitas-multi-sessions"
+    assert hb["chave"]["ip"] == "192.168.1.100" and hb["chave"]["ip_origem"] == "host da requisição"
+    assert hb["dados"]["chave"] == {"ip": "192.168.1.100", "repositorio": "Grupo-Studio/aplogin",
+                                    "branch": "portal-receitas-multi-sessions", "commit": "d95079dfc6c7"}
+    monkeypatch.setattr(config, "APLOGS_IP", "192.168.1.150")   # o .env manda
+    assert aplogs.montar_heartbeat()["chave"]["ip"] == "192.168.1.150"
+    aplogs._estado["ip_visto"] = None
+
+
+def test_certificados_tem_id_banco():
+    # o aprap liga cada certificado a cnpj_certificados por esse id
+    assert certificados.identificacao(certificados.obter(1))["id_banco"] == 7

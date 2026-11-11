@@ -8,7 +8,9 @@ O login não é automatizado. O operador loga cada sessão pelo app desktop (`de
 `desktop/README.md`), e o app envia a sessão para a API.
 
 > Esta versão (3.x, branch `portal-receitas-multi-sessions`) é só o gerenciador de sessões. O RPA Proc
-> (procurações eletrônicas) e a busca de CNPJ (fila, espelho) ficaram de fora e continuam na branch `portal-receita`.
+> (procurações eletrônicas) e a busca de CNPJ (fila, espelho) saíram daqui: estão no **aprap**
+> (`Grupo-Studio/aprap`, orquestrador de automações), módulo *RPA Procurações Eletrônicas*, que pega as
+> sessões por `POST /api/reservas`. A branch `portal-receita` continua com a versão antiga (tudo junto).
 
 ## Estados de uma sessão
 
@@ -227,6 +229,12 @@ Com `APLOGS_URL` e `APLOGS_KEY` no `.env`, a API se conecta à **aplogs** (porta
   - `certificado:<id>` com severidade **erro**: o certificado não tem nenhuma sessão utilizável.
   - `certificado:<id>` com severidade **aviso**: o certificado tem sessões inativas ou sem login.
 - **Status:** `degradado` quando algum certificado não tem nenhuma sessão utilizável.
+- **Chave da instância no heartbeat:** IP da VPS + repositório. Vão nos campos da aplogs (`host` = IP,
+  `repositorio`, `branch`, `commit`), juntos em `chave` no corpo e em `dados.chave`.
+  - IP: `APLOGS_IP` do `.env` (recomendado: dentro do Docker o container não vê o IP da VPS); sem ele, o IP pelo
+    qual o app/web/automações chamaram a API (cabeçalho `Host`); por último, o IP local.
+  - Repositório: `APLOGS_REPOSITORIO` (padrão `Grupo-Studio/aplogin`). Branch/commit: suba com
+    `GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build`.
 - **Atenção ao atualizar:** se o seu `.env` ainda tiver `APLOGS_SERVICO=rpa-procuracoes-eletronicas` (da versão
   anterior), troque pelo novo nome, ou o serviço continua aparecendo com o nome antigo na aplogs.
 

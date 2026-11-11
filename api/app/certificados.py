@@ -78,4 +78,6 @@ def identificacao(cert: dict) -> dict:
         "cnpj":         formatar_documento(cert.get("cnpj")),
         "profile_key":  cert.get("profile_key"),
         "sessoes":      total_sessoes(cert),
+        # id do certificado no banco do grupo (cnpj_certificados.certificados_id): o aprap usa
+        "id_banco":     cert.get("id_banco"),
     }

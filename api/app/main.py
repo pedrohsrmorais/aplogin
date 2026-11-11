@@ -85,6 +85,14 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Receita Sessions API", version=VERSAO, lifespan=lifespan)
 
 
+@app.middleware("http")
+async def _ip_da_vps(request: Request, call_next):
+    """O app, a web e as automações (aprap) chamam a API pelo IP da VPS (http://192.168.1.xxx:3068): esse IP
+    vai no heartbeat da aplogs quando o APLOGS_IP não está no .env (dentro do Docker não dá para descobrir)."""
+    aplogs.anotar_host(request.headers.get("host"))
+    return await call_next(request)
+
+
 @app.exception_handler(HTTPException)
 async def _http_erro(_req: Request, exc: HTTPException):
     return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code)

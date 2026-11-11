@@ -78,6 +78,14 @@ APLOGS_NOME        = os.getenv("APLOGS_NOME", "Sessões Receita (aplogin)").stri
 APLOGS_GRUPO       = os.getenv("APLOGS_GRUPO", "Receita").strip() or None
 APLOGS_INTERVALO_S = max(5, _int("APLOGS_INTERVALO_S", 30))                  # heartbeat
 APLOGS_NIVEL_LOG   = os.getenv("APLOGS_NIVEL_LOG", "INFO").strip().upper()   # nível mínimo dos logs enviados
+# Chave da instância no heartbeat: IP da VPS onde o serviço roda + repositório do GitHub.
+# Dentro do Docker o container não enxerga o IP da VPS (192.168.1.xxx): defina APLOGS_IP no .env.
+# Sem ele, usa o IP pelo qual o app/web/automações chamaram a API (cabeçalho Host) e, por último, o IP local.
+APLOGS_IP          = (os.getenv("APLOGS_IP") or os.getenv("HOST_IP") or "").strip()
+APLOGS_REPOSITORIO = os.getenv("APLOGS_REPOSITORIO", "Grupo-Studio/aplogin").strip()
+APLOGS_AMBIENTE    = os.getenv("APLOGS_AMBIENTE", "producao").strip() or None
+GIT_BRANCH         = os.getenv("GIT_BRANCH", "").strip() or None             # build arg (Dockerfile)
+GIT_COMMIT         = os.getenv("GIT_COMMIT", "").strip() or None             # build arg (Dockerfile)
 
 # ── Interface web (http://<IP>:<porta>/) ─────────────────────────────────────
 # Mesma senha de entrada do app desktop. Pode ser o texto (SECRET_LOGIN) ou o hash SHA-256 dele.

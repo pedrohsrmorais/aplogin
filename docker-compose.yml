@@ -1,0 +1,26 @@
+# Sobe a API de sessões da Receita Federal.
+#   cp .env.example .env    (e troque o API_SECRET)
+#   docker compose up -d --build
+#   docker compose logs -f receita-api
+services:
+  receita-api:
+    build: ./api
+    container_name: receita-api
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    ports:
+      - "${API_PORT:-3068}:8000"
+    volumes:
+      - receita-data:/data          # sessões (cookies) e HTML das leituras
+    shm_size: "1gb"                 # o Chromium usa /dev/shm
+    extra_hosts:
+      # aplogs na mesma máquina: APLOGS_URL=http://host.docker.internal:3070
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  receita-data:
+    # Nome fixo = o mesmo que o compose já criou na pasta "aplogin". As sessões ficam aqui
+    # (fora do git) e sobrevivem a "docker compose up --build" e "down".
+    # Só "docker compose down -v" apaga este volume.
+    name: aplogin_receita-data

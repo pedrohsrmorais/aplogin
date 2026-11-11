@@ -47,7 +47,12 @@ coverage/
 .cache/
 
 # Aiaiai Uiuiui (coisas sensiveis)
-# fds vou commitar as sessions sim. vai acelerar os testes
+# Sessões = cookies de login dos certificados: nunca vão para o git
+sessions/
+sessions_operations/
+sessions_quarentena/
+sessions_backup/
+data/
 python/logs/
 node_modules/
 .env
@@ -64,3 +69,10 @@ _chrome_debug_profile
 _chrome_perfis
 
 __pycache__
+# Receita (API nova + app desktop)
+api/data/
+desktop/config.json
+desktop/.venv/
+desktop/entrega/
+desktop/_chrome_receita/
+.pytest_cache/

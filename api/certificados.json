@@ -1,0 +1,92 @@
+[
+  {
+    "id": 1,
+    "nome": "Studio Audit",
+    "profile_key": "operacional",
+    "empresa": "Studio Audit/Operacional",
+    "cnpj": "23448109000191",
+    "razao_social": "STUDIO AUDIT LTDA",
+    "id_banco": 7,
+    "posicao_windows": 1
+  },
+  {
+    "id": 2,
+    "nome": "Studio Agro",
+    "profile_key": "agro",
+    "empresa": "Studio Agronegócios",
+    "cnpj": "36530240000145",
+    "razao_social": "STUDIO AGRONEGOCIOS LTDA",
+    "id_banco": 10,
+    "posicao_windows": 2
+  },
+  {
+    "id": 3,
+    "nome": "Studio Varejo",
+    "profile_key": "varejo",
+    "empresa": "Studio Varejo",
+    "cnpj": "44189727000134",
+    "razao_social": "STUDIO VAREJO LTDA",
+    "id_banco": 8,
+    "posicao_windows": 3
+  },
+  {
+    "id": 4,
+    "nome": "Braga Monteiro",
+    "profile_key": "braga",
+    "empresa": "Braga e Monteiro",
+    "cnpj": "01501108000120",
+    "razao_social": "BRAGA E MONTEIRO ADVOGADOS ASSOCIADOS",
+    "id_banco": 19,
+    "posicao_windows": 4
+  },
+  {
+    "id": 5,
+    "nome": "SpaceW",
+    "profile_key": "spacew",
+    "empresa": "Space W",
+    "cnpj": "36480461000156",
+    "razao_social": "SPACEW CONSULTORIA ESTRATEGICA DE NEGOCIOS LTDA",
+    "id_banco": 11,
+    "posicao_windows": 5
+  },
+  {
+    "id": 6,
+    "nome": "Studio Bank",
+    "profile_key": "bank",
+    "empresa": "Studio Bank",
+    "cnpj": "37852789000119",
+    "razao_social": "STUDIO BANK PAGAMENTOS LTDA",
+    "id_banco": 17,
+    "posicao_windows": 6
+  },
+  {
+    "id": 7,
+    "nome": "Alianca",
+    "profile_key": "law",
+    "empresa": "Aliança Legal",
+    "cnpj": "12340921000182",
+    "razao_social": "ALIANCA LEGAL CONSULTORIA DE GESTAO EMPRESARIAL L",
+    "id_banco": 13,
+    "posicao_windows": 7
+  },
+  {
+    "id": 8,
+    "nome": "Audit Tecnologia",
+    "profile_key": "audit",
+    "empresa": "Audit Tecnologia",
+    "cnpj": "44158057000199",
+    "razao_social": "AUDIT TECNOLOGIA LTDA",
+    "id_banco": 18,
+    "posicao_windows": 8
+  },
+  {
+    "id": 9,
+    "nome": "Studio Store",
+    "profile_key": "store",
+    "empresa": "Studio Store",
+    "cnpj": "48552493000107",
+    "razao_social": "STUDIO STORE LTDA",
+    "id_banco": 9,
+    "posicao_windows": 9
+  }
+]

@@ -137,6 +137,7 @@ def _resumo(diario_id: str, info: dict) -> dict:
             "inseridas": sum(1 for e in gravadas if e["acao"] == "inseriu"),
             "atualizadas": sum(1 for e in gravadas if e["acao"] != "inseriu"),
             "desfeitas": len(desfeitas),
+            "sem_mudanca_pendentes": sum(1 for e in gravadas if sem_mudanca(e) and e not in desfeitas),
             "pendentes_desfazer": len(gravadas) - len(desfeitas)}
 
 
@@ -152,18 +153,28 @@ def obter(diario_id: str) -> dict | None:
 
 # ── Desfazer ──────────────────────────────────────────────────────────────────
 
-def _desfaziveis(diario_id: str, itens: list[int] | None) -> list[dict]:
+SO_MARCACAO = {"atualizado_em", "origem"}
+
+
+def sem_mudanca(e: dict) -> bool:
+    """Gravação que não mudou nenhum dado: só trocou atualizado_em/origem (linha já existia)."""
+    return e["antes"] is not None and set(e.get("campos") or []) <= SO_MARCACAO
+
+
+def _desfaziveis(diario_id: str, itens: list[int] | None, so_sem_mudanca: bool = False) -> list[dict]:
     """Gravações que podem ser desfeitas, da última para a primeira. Inclui as sem confirmação
     (a API caiu entre gravar e ler de volta): o banco diz se a gravação aconteceu."""
     lista = [e for e in entradas(diario_id) if e["gravado"] is not False and not (
         e["desfeito"] and e["desfeito"]["resultado"] == "ok")]
     if itens:
         lista = [e for e in lista if e["n"] in set(itens)]
+    if so_sem_mudanca:
+        lista = [e for e in lista if sem_mudanca(e)]
     return list(reversed(lista))
 
 
 def desfazer(diario_id: str, banco, itens: list[int] | None = None, aplicar: bool = False,
-             por: str | None = None) -> list[dict]:
+             por: str | None = None, so_sem_mudanca: bool = False) -> list[dict]:
     """Prévia (aplicar=False) ou execução do desfazer. Uma linha por gravação:
         restaurar / apagar     o que será (ou foi) feito
         conflito               a linha mudou depois do aplogin: não mexe
@@ -172,7 +183,7 @@ def desfazer(diario_id: str, banco, itens: list[int] | None = None, aplicar: boo
     Síncrono (chame via asyncio.to_thread)."""
     estado: dict[tuple, dict | None] = {}          # linha "virtual" de cada chave, conforme desfaz
     saida = []
-    for e in _desfaziveis(diario_id, itens):
+    for e in _desfaziveis(diario_id, itens, so_sem_mudanca):
         chave = tuple(e["chave"][c] for c in banco_mod.CHAVE)
         if chave not in estado:
             estado[chave] = banco.ler(*chave)
@@ -231,7 +242,7 @@ def _literal(campo: str, valor) -> str:
     return "'" + str(valor).replace("'", "''") + "'"
 
 
-def sql(diario_id: str) -> str:
+def sql(diario_id: str, so_sem_mudanca: bool = False) -> str:
     """Script SQL que desfaz o diário direto no Supabase (SQL Editor), sem o aplogin.
     Cada comando só mexe na linha se ela ainda estiver como o aplogin deixou."""
     info = _indice().get(diario_id) or {}
@@ -242,7 +253,7 @@ def sql(diario_id: str) -> str:
               "-- Se outro processo mudou a linha depois, o comando não afeta nada (0 linhas).",
               "BEGIN;", ""]
     total = 0
-    for e in _desfaziveis(diario_id, None):
+    for e in _desfaziveis(diario_id, None, so_sem_mudanca):
         depois = e["depois"] or e.get("enviado") or {}
         chave = e["chave"]
         onde = " AND ".join(f"{c} = {_literal(c, chave[c])}" for c in banco_mod.CHAVE)

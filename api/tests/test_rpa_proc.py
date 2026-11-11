@@ -292,7 +292,17 @@ def test_producao_grava_e_valida_so_cnpj(client):
     assert e["status"] == "concluida", e
     k = e["contagem"]
     assert k["validados"] == 1 and k["erros"] == 0, k
-    assert k["gravados"] == k["processados"] == 9, k        # A também aparece em Ativa depois de validada
+    # A também aparece em Ativa depois de validada (9 itens). Linha igual ao banco não é gravada:
+    # atualizado_em e origem (APLOGIN) só mudam quando muda algum dado
+    assert k["processados"] == 9 and k["gravados"] + k["igual"] == 9 and k["igual"] >= 1, k
+    EXECS["gravados"] = k["gravados"]
+    iguais = [r for r in res if r.get("sem_mudanca")]
+    assert iguais and all(not r["gravado"] and not r["erro"] for r in iguais)
+    for r in iguais:                                  # nada mudou na linha: nem atualizado_em nem origem
+        chave = (r["linha"]["cnpj"], SESSAO, r["validade"])
+        assert {c: BancoMemoria.linhas[chave][c] for c in ("atualizado_em", "origem")} == \
+               {c: r["antes"][c] for c in ("atualizado_em", "origem")}
+    assert any(r["antes"]["origem"] == "RPA" for r in iguais)
     assert _mock("/api/_log")["validacoes"] == ["11.111.111/0001-11"]   # CPF nunca é validado
     linhas = BancoMemoria.linhas
     assert linhas[("11111111000111", SESSAO, "31/12/2027")]["status_procuracao"] == "Ativa"
@@ -310,7 +320,7 @@ def test_desfazer_execucao_de_producao(client):
     exec_id = EXECS["producao"]
     diarios = {d["id"]: d for d in client.get("/api/rpa-proc/desfazer", headers=H).json()["diarios"]}
     d = diarios[exec_id]
-    assert d["tipo"] == "execucao" and d["gravacoes"] == 10            # 9 upserts + o status Ativa do Validar
+    assert d["tipo"] == "execucao" and d["gravacoes"] == EXECS["gravados"] + 1   # upserts + o status Ativa do Validar
     entradas = client.get(f"/api/rpa-proc/desfazer/{exec_id}", headers=H).json()["entradas"]
     status = [e for e in entradas if e["op"] == "status"]
     assert len(status) == 1 and status[0]["antes"]["status_procuracao"] == "Em Análise"
@@ -318,7 +328,7 @@ def test_desfazer_execucao_de_producao(client):
     previa = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
     assert set(previa["contagem"]) <= {"restaurar", "apagar"}, previa["contagem"]
     feito = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={"confirmar": True, "usuario": "Pedro"}).json()
-    assert set(feito["contagem"]) == {"ok"} and feito["contagem"]["ok"] == 10, feito["contagem"]
+    assert set(feito["contagem"]) == {"ok"} and feito["contagem"]["ok"] == EXECS["gravados"] + 1, feito["contagem"]
     assert BancoMemoria.linhas == EXECS["antes_producao"]                 # banco exatamente como antes
     de_novo = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
     assert de_novo["itens"] == []                                        # nada mais a desfazer
@@ -339,3 +349,30 @@ def test_producao_nao_grava_sem_ler_o_antes(client, monkeypatch):
     assert e["contagem"]["gravados"] == 0 and e["contagem"]["erros"] >= 1, e["contagem"]
     assert BancoMemoria.linhas == antes
     assert all(not r["gravado"] and "não deu para ler" in (r["erro"] or "") for r in res)
+
+
+def test_desfazer_so_a_marcacao(client):
+    """Gravação que só trocou atualizado_em/origem (versões antigas gravavam linha igual) volta sozinha,
+    sem mexer nas gravações que mudaram dados."""
+    from app.rpa_proc import diario
+    chave_igual = ("22222222000122", SESSAO, "30/11/2026")
+    chave_mudou = ("33333333000133", SESSAO, "01/09/2030")
+    antes_igual, antes_mudou = dict(BancoMemoria.linhas[chave_igual]), dict(BancoMemoria.linhas[chave_mudou])
+    did = "teste-marcacao"
+    diario.abrir(did, "execucao", por="teste")
+    for chave, novos in ((chave_igual, {}), (chave_mudou, {"nome_empresa": "MUDOU DE VERDADE"})):
+        atual = dict(BancoMemoria.linhas[chave])
+        nova = {**atual, **novos, "atualizado_em": "2026-11-11T20:00:00+00:00", "origem": "APLOGIN"}
+        n = diario.antes(did, "upsert", chave, atual, nova, chave[0])
+        BancoMemoria.linhas[chave] = nova
+        diario.depois(did, n, True, dict(nova))
+    assert client.get(f"/api/rpa-proc/desfazer/{did}", headers=H).json()["diario"]["sem_mudanca_pendentes"] == 1
+    previa = client.post(f"/api/rpa-proc/desfazer/{did}", headers=H, json={"so_sem_mudanca": True}).json()
+    assert [i["chave"]["cnpj"] for i in previa["itens"]] == ["22222222000122"]
+    feito = client.post(f"/api/rpa-proc/desfazer/{did}", headers=H, json={"so_sem_mudanca": True, "confirmar": True}).json()
+    assert feito["contagem"] == {"ok": 1}
+    assert BancoMemoria.linhas[chave_igual] == antes_igual                         # origem volta a RPA
+    assert BancoMemoria.linhas[chave_mudou]["nome_empresa"] == "MUDOU DE VERDADE"   # mudança real fica
+    sql = client.get(f"/api/rpa-proc/desfazer/{did}/sql", headers=H, params={"so_sem_mudanca": True}).text
+    assert "33333333000133" not in sql
+    BancoMemoria.linhas[chave_mudou] = antes_mudou

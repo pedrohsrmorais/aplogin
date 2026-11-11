@@ -64,7 +64,7 @@ def _duracao(ini: str | None, fim: str | None) -> str:
 def _resumo_contagem(e: dict) -> str:
     k = e.get("contagem") or {}
     if e.get("modo") == "producao":
-        return f"gravados {k.get('gravados', 0)} · validados {k.get('validados', 0)}"
+        return f"gravados {k.get('gravados', 0)} · iguais {k.get('igual', 0)} · validados {k.get('validados', 0)}"
     return (f"inseriria {k.get('inseriria', 0)} · atualizaria {k.get('atualizaria', 0)} · igual {k.get('igual', 0)}"
             + (f" · sem comparação {k['sem_comparacao']}" if k.get("sem_comparacao") else ""))
 
@@ -568,7 +568,9 @@ class PaginaRpaProc:
                         r["situacao_servicos"] if r["situacao_servicos"].strip() in
                         ("Extração incompleta", "Extração parcial via texto") else
                         f"{len(linha.get('servicos') or [])} serviço(s) · faltam {len(linha.get('servicos_faltantes') or [])}")
-                if r["modo"] == "producao":
+                if r.get("sem_mudanca"):
+                    acao = "igual ao banco (nada gravado)"
+                elif r["modo"] == "producao":
                     acao = ("GRAVADO" if r["gravado"] else f"FALHOU: {r.get('erro')}") + \
                            {"inserir": " (linha nova)", "atualizar": f" (mudou {', '.join(r['diferencas'])})",
                             "igual": " (já estava igual)"}.get(r["acao"], "")
@@ -672,6 +674,9 @@ class PaginaRpaProc:
                       command=lambda: self._rpa_desfazer(todas=True)).pack(side="right", padx=6)
         ctk.CTkButton(acoes, text="Desfazer selecionadas...", width=170, fg_color=COR_LARANJA, hover_color="#a8650a",
                       command=lambda: self._rpa_desfazer(todas=False)).pack(side="right")
+        ctk.CTkButton(acoes, text="Desfazer só a marcação (sem mudança)...", width=260, fg_color="gray40",
+                      hover_color="gray30", command=lambda: self._rpa_desfazer(todas=True, so_sem_mudanca=True)
+                      ).pack(side="right", padx=6)
         self._rpa_tab_entradas = self._tabela(f, [
             ("n", "#", 45), ("acao", "O que fez", 120), ("doc", "Documento", 140), ("nome", "Empresa", 230),
             ("sessao", "Certificado (sessão)", 150), ("validade", "Validade", 85), ("campos", "Campos que mudaram", 260),
@@ -754,7 +759,7 @@ class PaginaRpaProc:
         self._rpa_desf_detalhe.delete("1.0", "end")
         self._rpa_desf_detalhe.insert("1.0", texto)
 
-    def _rpa_desfazer(self, todas: bool):
+    def _rpa_desfazer(self, todas: bool, so_sem_mudanca: bool = False):
         diario_id = self._rpa_diario_atual()
         if not diario_id:
             return messagebox.showinfo("Desfazer", "Escolha um diário na tabela de cima.")
@@ -769,10 +774,12 @@ class PaginaRpaProc:
                 self.status(f"Erro na prévia: {erro}")
                 return messagebox.showerror("Desfazer", str(erro))
             self.status("Prévia pronta: confira e confirme.")
-            DialogPreviaDesfazer(self, diario_id, res, lambda: self._rpa_confirmar_desfazer(caminho, itens, diario_id))
-        self.em_thread(lambda: self.api._req("POST", caminho, json={"itens": itens}, timeout=120), fim)
+            DialogPreviaDesfazer(self, diario_id, res,
+                                 lambda: self._rpa_confirmar_desfazer(caminho, itens, diario_id, so_sem_mudanca))
+        self.em_thread(lambda: self.api._req("POST", caminho, json={"itens": itens, "so_sem_mudanca": so_sem_mudanca},
+                                             timeout=120), fim)
 
-    def _rpa_confirmar_desfazer(self, caminho: str, itens, diario_id: str):
+    def _rpa_confirmar_desfazer(self, caminho: str, itens, diario_id: str, so_sem_mudanca: bool = False):
         self.status(f"Desfazendo {diario_id}...")
 
         def fim(res, erro):
@@ -789,7 +796,8 @@ class PaginaRpaProc:
             self._rpa_carregar_diarios()
             self._rpa_carregar_entradas()
         self.em_thread(lambda: self.api._req("POST", caminho, timeout=300, json={
-            "itens": itens, "confirmar": True, "usuario": f"{self._usuario} (app)"}), fim)
+            "itens": itens, "confirmar": True, "so_sem_mudanca": so_sem_mudanca,
+            "usuario": f"{self._usuario} (app)"}), fim)
 
     def _rpa_salvar_sql(self):
         diario_id = self._rpa_diario_atual()

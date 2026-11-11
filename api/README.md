@@ -84,7 +84,8 @@ PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na ab
 **Modos**
 - **Simulação (padrão):** não grava e não valida. Compara cada procuração com o banco e registra
   se *inseriria*, *atualizaria* (quais campos) ou se está *igual ao banco*.
-- **Produção:** grava (upsert). A validação de "Em Análise" é uma chave separada, desligada por padrão.
+- **Produção:** grava (upsert). Linha **igual ao banco não é gravada**: `atualizado_em` e `origem` (APLOGIN) só
+  mudam quando o aplogin muda algum dado de verdade. A validação de "Em Análise" é uma chave separada, desligada por padrão.
 - **Proteção de serviços** (ligada por padrão): se a leitura atual vier incompleta (ex.: PDF sem texto),
   o upsert mantém os serviços que já estão no banco, em vez de apagá-los.
 
@@ -115,6 +116,9 @@ PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na ab
   - linha que foi **inserida** → é apagada;
   - linha que foi **atualizada** → todos os campos voltam ao que eram;
   - linha que **mudou depois** do aplogin (outro processo) → **conflito**: fica como está e aparece na prévia.
+- **Desfazer só a marcação (sem mudança):** volta `atualizado_em` e `origem` das gravações em que nenhum dado
+  mudou. Isso corrige as linhas marcadas como APLOGIN por versões anteriores, que gravavam também as linhas iguais.
+  As gravações com mudança real ficam.
 - **Baixar SQL de desfazer:** o mesmo diário vira um script (`BEGIN … COMMIT`) para rodar no SQL Editor do
   Supabase, sem o aplogin. Cada comando só mexe na linha se ela ainda tiver o `atualizado_em` e a `origem` que o
   aplogin gravou.

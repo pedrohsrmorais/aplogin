@@ -147,23 +147,24 @@ async def um_diario(diario_id: str):
 class PedidoDesfazer(BaseModel):
     itens: list[int] | None = None   # números das gravações ("n"); vazio = todas
     confirmar: bool = False          # False = só a prévia (nada muda no banco)
+    so_sem_mudanca: bool = False     # só as gravações que não mudaram dado nenhum (só atualizado_em/origem)
     usuario: str | None = None
 
 
 @router.post("/desfazer/{diario_id}")
 async def desfazer(diario_id: str, p: PedidoDesfazer, request: Request):
     try:
-        r = await aplicar.desfazer(diario_id, p.itens, p.confirmar, _quem(request, p.usuario))
+        r = await aplicar.desfazer(diario_id, p.itens, p.confirmar, _quem(request, p.usuario), p.so_sem_mudanca)
     except aplicar.Recusado as e:
         raise HTTPException(409, str(e))
     return {"ok": True, **r}
 
 
 @router.get("/desfazer/{diario_id}/sql")
-async def desfazer_sql(diario_id: str):
+async def desfazer_sql(diario_id: str, so_sem_mudanca: bool = False):
     if not diario.obter(diario_id):
         raise HTTPException(404, "diário de desfazer não encontrado")
-    return PlainTextResponse(diario.sql(diario_id), headers={
+    return PlainTextResponse(diario.sql(diario_id, so_sem_mudanca), headers={
         "Content-Disposition": f'attachment; filename="desfazer_{diario_id}.sql"'})
 
 

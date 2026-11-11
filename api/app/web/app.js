@@ -353,7 +353,7 @@ const ROT_EXEC = { concluida: "concluída", interrompida: "interrompida", erro: 
 const FASES = ["Em Análise", "Expirada", "Cancelada", "Ativa"];
 function resumoContagem(e) {
   const k = e.contagem || {};
-  return e.modo === "producao" ? `gravados ${k.gravados || 0} · validados ${k.validados || 0}`
+  return e.modo === "producao" ? `gravados ${k.gravados || 0} · iguais ${k.igual || 0} · validados ${k.validados || 0}`
     : `inseriria ${k.inseriria || 0} · atualizaria ${k.atualizaria || 0} · igual ${k.igual || 0}` + (k.sem_comparacao ? ` · sem comparação ${k.sem_comparacao}` : "");
 }
 function mostrarSub(nome) {
@@ -540,12 +540,12 @@ async function carregarResultados(id) {
     acoes[r.acao] = (acoes[r.acao] || 0) + 1;
     const l = r.linha || {}, inc = ["Extração incompleta", "Extração parcial via texto"].includes((r.situacao_servicos || "").trim());
     const serv = l.todos_servicos ? "Todos os serviços" : inc ? r.situacao_servicos : `${(l.servicos || []).length} serviço(s) · faltam ${(l.servicos_faltantes || []).length}`;
-    let acao = r.modo === "producao"
+    let acao = r.sem_mudanca ? "igual ao banco (nada gravado)" : r.modo === "producao"
       ? (r.gravado ? "GRAVADO" : `FALHOU: ${r.erro}`) + ({ inserir: " (linha nova)", atualizar: ` (mudou ${Object.keys(r.diferencas || {}).join(", ")})`, igual: " (já estava igual)" }[r.acao] || "")
       : ({ inserir: "inseriria (linha nova)", atualizar: `atualizaria ${Object.keys(r.diferencas || {}).join(", ")}`, igual: "igual ao banco", sem_banco: "gravaria (sem banco p/ comparar)" }[r.acao] || r.acao);
     if (r.protegido) acao += " · serviços preservados";
     if (r.aplicado?.ok) acao = `✓ GRAVADO à mão por ${r.aplicado.por || "?"} (${fmtData(r.aplicado.ts)}) · ` + acao;
-    const cls = r.erro ? "t-ruim" : (r.acao === "igual" || r.gravado || r.aplicado?.ok) ? "t-ok" : r.acao === "atualizar" ? "t-aviso" : "t-simulacao";
+    const cls = r.erro ? "t-ruim" : (r.acao === "igual" || r.gravado || r.sem_mudanca || r.aplicado?.ok) ? "t-ok" : r.acao === "atualizar" ? "t-aviso" : "t-simulacao";
     const marca = simulacao ? `<input type="checkbox" data-idx="${r.idx}" ${E.selRes.has(r.idx) ? "checked" : ""}>` : "";
     return `<tr class="${cls}" data-i="${i}"><td>${marca}</td><td>${esc(r.certificado)}</td><td>${esc(r.fase)}</td><td>${esc(r.documento)}</td><td>${esc(r.nome)}</td>
       <td>${esc(r.validade)}</td><td>${esc(serv)}</td><td>${esc(r.data_procuracao)}</td><td>${esc(acao)}</td><td>${esc(r.metodo)}</td></tr>`;
@@ -686,14 +686,15 @@ $("#sel-todos-ent").addEventListener("change", (ev) => {
 });
 const ROTULO_DESFAZER = { restaurar: "VAI VOLTAR ao que era", apagar: "VAI APAGAR (foi inserida)", conflito: "CONFLITO: mudou depois, não mexe",
   sumiu: "não existe mais: nada a fazer", nao_gravou: "não tinha chegado ao banco" };
-async function desfazer(todas) {
+async function desfazer(todas, soSemMudanca) {
   const id = E.diario;
   if (!id) return alert("Escolha um diário na tabela de cima.");
   const itens = todas ? null : [...E.selEnt];
   if (!todas && !itens.length) return alert("Marque as gravações que quer desfazer.");
+  const so_sem_mudanca = !!soSemMudanca;
   status("Conferindo com o banco (prévia, nada muda)...");
   let p;
-  try { p = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens }); }
+  try { p = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens, so_sem_mudanca }); }
   catch (e) { status(`Erro na prévia: ${e.message}`); return alert(e.message); }
   status("Prévia pronta: confira e confirme.");
   const k = p.contagem, n = (k.restaurar || 0) + (k.apagar || 0);
@@ -711,7 +712,7 @@ async function desfazer(todas) {
     if (!confirm(`Desfazer ${n} gravação(ões) em cnpj_certificados agora?`)) return;
     $("#m-desfazer").disabled = true;
     try {
-      const r = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens, confirmar: true });
+      const r = await api("POST", `/rpa-proc/desfazer/${encodeURIComponent(id)}`, { itens, so_sem_mudanca, confirmar: true });
       const c = r.contagem;
       fecharModal();
       const msg = `Desfeita(s): ${c.ok || 0}` + (c.conflito ? ` · em conflito (não mexeu): ${c.conflito}` : "") + (c.sumiu ? ` · não existe(m) mais: ${c.sumiu}` : "");
@@ -723,6 +724,7 @@ async function desfazer(todas) {
 }
 $("#btn-desf-sel").addEventListener("click", () => desfazer(false));
 $("#btn-desf-tudo").addEventListener("click", () => desfazer(true));
+$("#btn-desf-marcacao").addEventListener("click", () => desfazer(true, true));
 
 // Logs
 const ORDEM = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 };

@@ -147,7 +147,8 @@ async def gravar_selecionados(exec_id: str, itens: list[int], confirmar: bool, f
 
 # ── Desfazer ──────────────────────────────────────────────────────────────────
 
-async def desfazer(diario_id: str, itens: list[int] | None, confirmar: bool, usuario: str | None) -> dict:
+async def desfazer(diario_id: str, itens: list[int] | None, confirmar: bool, usuario: str | None,
+                   so_sem_mudanca: bool = False) -> dict:
     info = diario.obter(diario_id)
     if not info:
         raise Recusado("Diário de desfazer não encontrado")
@@ -156,7 +157,8 @@ async def desfazer(diario_id: str, itens: list[int] | None, confirmar: bool, usu
         raise Recusado("Esta execução ainda está rodando: pare ou espere terminar antes de desfazer")
     banco = _banco()
     async with _lock:
-        lista = await asyncio.to_thread(diario.desfazer, diario_id, banco, itens or None, confirmar, usuario)
+        lista = await asyncio.to_thread(diario.desfazer, diario_id, banco, itens or None, confirmar, usuario,
+                                        so_sem_mudanca)
     contagem = dict(Counter(i["resultado"] for i in lista))
     if confirmar and lista:
         nivel = "acao" if contagem.get("ok") else "aviso"

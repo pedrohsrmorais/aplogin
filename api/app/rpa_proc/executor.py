@@ -20,6 +20,8 @@ Modos:
   producao   grava (upsert em cnpj_certificados). Validar "Em Análise" só se ligado.
              Toda gravação passa pelo diário de desfazer (diario.py): a linha como estava ANTES
              vai para o disco antes de gravar. Sem conseguir ler o "antes", não grava.
+             Linha IGUAL ao banco não é gravada: atualizado_em e origem (APLOGIN) só mudam
+             quando o aplogin muda algum dado de verdade.
 
 Segmentação: navegador próprio (aberto e fechado a cada execução), só LÊ as sessões do
 aplogin (não muda status, cookies, espelho nem a fila de CNPJs).
@@ -174,7 +176,8 @@ class Execucao:
             k = self.info["contagem"]
             self.ev(f"Execução {self.id} {self.info['status']}: {k['processados']} processado(s), "
                     f"{k['pulados_cache']} já em dia (cache), "
-                    + (f"{k['gravados']} gravado(s), {k['validados']} validado(s)" if self.modo == "producao" else
+                    + (f"{k['gravados']} gravado(s), {k['igual']} igual(is) ao banco (nada gravado), {k['validados']} validado(s)"
+                       if self.modo == "producao" else
                        f"simulação → inseriria {k['inseriria']}, atualizaria {k['atualizaria']}, igual {k['igual']}"
                        + (f", sem comparação {k['sem_comparacao']}" if k['sem_comparacao'] else ""))
                     + f", {k['erros']} erro(s).", nivel="erro" if self.info["status"] == "erro" else "info",
@@ -515,7 +518,12 @@ class Execucao:
                        situacao.strip() if situacao.strip() in regras.SITUACOES_INCOMPLETAS else
                        f"{len(linha['servicos'])} serviço(s), {len(linha['servicos_faltantes'])} faltante(s)")
         gravado, erro_gravar = False, None
-        if self.modo == "producao" and erro_leitura:
+        sem_mudanca = self.modo == "producao" and acao == "igual"
+        if sem_mudanca:
+            # Nada a mudar: não grava (não troca atualizado_em nem marca a origem como APLOGIN)
+            self.conta("igual")
+            logger.debug(f"[{self.id}] ({linha['cnpj']}, {sessao}, {validade}) igual ao banco — nada gravado")
+        elif self.modo == "producao" and erro_leitura:
             # Sem o "antes" não dá para desfazer depois: não grava (fica para a próxima execução)
             erro_gravar = f"não gravado: não deu para ler a linha atual no banco ({erro_leitura})"
             self.conta("erros")
@@ -537,12 +545,14 @@ class Execucao:
 
         self.conta("processados")
         # Cache: só o que ficou registrado (produção = gravado; simulação = processado)
-        if gravado or self.modo != "producao":
+        if gravado or sem_mudanca or self.modo != "producao":
             registro.marcar_processado(self.modo, linha["cnpj"], sessao, validade, fase, situacao)
 
         texto_acao = {"inserir": "linha NOVA", "atualizar": f"atualiza {', '.join(dif)}", "igual": "igual ao banco",
                       "desconhecido": f"não deu para ler o banco antes ({erro_leitura})", "sem_banco": "?"}[acao]
-        if self.modo == "producao":
+        if sem_mudanca:
+            msg, nivel = "igual ao banco — nada gravado", "info"
+        elif self.modo == "producao":
             msg = (f"GRAVADO ({texto_acao})" if gravado else f"FALHA AO GRAVAR: {erro_gravar}")
             nivel = "acao" if gravado else "erro"
         else:
@@ -563,5 +573,7 @@ class Execucao:
             "data_procuracao": reg["Data_Procuracao"], "linha": linha, "acao": acao, "diferencas": dif,
             "antes": atual, "banco_lido": bool(self.banco) and not erro_leitura,
             "protegido": protegido, "modo": self.modo, "gravado": gravado, "erro": erro_gravar,
+            "sem_mudanca": sem_mudanca,
         })
-        return {"documento": documento, "validade": validade, "gravado": gravado, "situacao_servicos": situacao}
+        return {"documento": documento, "validade": validade, "gravado": gravado or sem_mudanca,
+                "situacao_servicos": situacao}

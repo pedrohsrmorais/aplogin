@@ -286,7 +286,8 @@ def _job_rpa(e: dict) -> dict:
     resumo = (f"{k.get('processados', 0)} processado(s), {k.get('pulados_cache', 0)} pulado(s) pelo cache, "
               f"{k.get('erros', 0)} erro(s)")
     if e.get("modo") == "producao":
-        resumo += f", {k.get('gravados', 0)} gravado(s), {k.get('validados', 0)} validado(s)"
+        resumo += (f", {k.get('gravados', 0)} gravado(s), {k.get('igual', 0)} igual(is) (nada gravado), "
+                   f"{k.get('validados', 0)} validado(s)")
     else:
         resumo += f" · simulação: inseriria {k.get('inseriria', 0)}, atualizaria {k.get('atualizaria', 0)}"
     if e.get("motivo"):

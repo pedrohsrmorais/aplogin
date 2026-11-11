@@ -17,12 +17,18 @@ Liga sozinho quando APLOGS_URL e APLOGS_KEY estão no .env. O que é enviado:
   ao mudar a rotina    heartbeat + problemas na hora (≤ 5 s); a mudança, com quem mudou, vai nos logs
   ao desligar          logs pendentes + heartbeat "parando" (a aplogs entende que não foi queda)
 
+Identificação (chave) em todo heartbeat: IP da VPS onde roda (APLOGS_IP; sem ele, o IP pelo qual
+o app/web chamou a API, e por último o IP local) + repositório do GitHub (APLOGS_REPOSITORIO),
+branch e commit (GIT_BRANCH / GIT_COMMIT, passados no build do Docker). Vão nos campos próprios da
+aplogs (host, repositorio, branch, commit) e juntos em "chave" (no corpo e no começo de "dados").
+
 Nada aqui pode atrapalhar a API: os envios rodam numa thread, com timeout curto, e qualquer
 falha só é anotada (uma vez) no log. Se a aplogs ficar fora, os logs esperam no buffer de
 memória (logs.py) e vão quando ela voltar.
 """
 
 import asyncio
+import ipaddress
 import json
 import logging
 import socket
@@ -46,7 +52,54 @@ _estado = {
     "ultimo_envio": None,
     "ultimo_erro": None,
     "forcar_completo": False,  # a rotina do RPA mudou: manda heartbeat/problemas no próximo tick
+    "ip_visto": None,          # IP pelo qual o app/web chamou a API (cabeçalho Host)
 }
+
+
+# ── Identificação: IP da VPS + repositório ────────────────────────────────────
+
+def _ip_valido(texto: str | None) -> str | None:
+    try:
+        ip = ipaddress.ip_address((texto or "").strip())
+    except ValueError:
+        return None
+    return str(ip) if ip.version == 4 and not ip.is_loopback and not ip.is_unspecified else None
+
+
+def anotar_host(host: str | None):
+    """Middleware da API: guarda o IP do cabeçalho Host (ex.: '192.168.1.100:3068' → '192.168.1.100').
+    Dentro do Docker é o jeito de saber o IP da VPS sem APLOGS_IP. Nomes (localhost, DNS) não contam."""
+    ip = _ip_valido((host or "").rsplit(":", 1)[0].strip("[]")) if host else None
+    if ip and ip != _estado["ip_visto"]:
+        _estado["ip_visto"] = ip
+        avisar_mudanca()
+
+
+def _ip_local() -> str | None:
+    """IP da interface de saída (fora do Docker = IP da VPS; dentro = IP do container)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.1.1", 9))        # UDP: não manda nada, só escolhe a interface
+            return _ip_valido(s.getsockname()[0])
+    except OSError:
+        return None
+
+
+def ip_servidor() -> tuple[str | None, str]:
+    """(ip, de onde veio): APLOGS_IP do .env > IP visto no Host das requisições > IP local."""
+    if config.APLOGS_IP:
+        return config.APLOGS_IP, "APLOGS_IP"
+    if _estado["ip_visto"]:
+        return _estado["ip_visto"], "host da requisição"
+    return _ip_local(), "interface local"
+
+
+def chave() -> dict:
+    """O que identifica ESTA instância na aplogs: IP da VPS + repositório (+ branch/commit)."""
+    ip, origem_ip = ip_servidor()
+    return {"servico": config.APLOGS_SERVICO, "ip": ip, "ip_origem": origem_ip,
+            "repositorio": config.APLOGS_REPOSITORIO or None, "branch": config.GIT_BRANCH,
+            "commit": config.GIT_COMMIT[:12] if config.GIT_COMMIT else None, "hostname": socket.gethostname()}
 
 
 def ativo() -> bool:
@@ -62,7 +115,7 @@ def situacao() -> dict:
     """Para o /api/health."""
     return {"ativo": ativo(), "url": config.APLOGS_URL or None, "servico": config.APLOGS_SERVICO,
             "conectado": _estado["conectado"], "ultimo_envio": _estado["ultimo_envio"],
-            "ultimo_erro": _estado["ultimo_erro"]}
+            "ultimo_erro": _estado["ultimo_erro"], "chave": chave()}
 
 
 def _agora() -> str:
@@ -122,6 +175,7 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
     sessoes = _sessoes()
     ativas = [c["nome"] for c, s in sessoes if s.get("status") == "active"]
     inativas = [c["nome"] for c, s in sessoes if s.get("status") != "active"]
+    ident = chave()
     dados = {}
     status, partes = "ok", []
     try:
@@ -156,7 +210,13 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
             partes += [p["titulo"] for p in graves]
     except Exception:
         logger.debug("[aplogs] sem dados do RPA Proc", exc_info=True)
-    dados["sessoes"] = {"ativas": len(ativas), "total": len(sessoes), "inativas": inativas}
+    # Logo depois da rotina (os campos simples do começo de "dados" são os que aparecem no card):
+    # a chave da instância — IP da VPS e repositório (também vão em host/repositorio/branch/commit).
+    dados["chave"] = {"ip": ident["ip"], "repositorio": ident["repositorio"], "branch": ident["branch"],
+                      "commit": ident["commit"]}
+    dados["sessoes"] = {"ativas": len(ativas), "total": len(sessoes), "inativas": inativas,
+                        "leitura_incompleta": [c["nome"] for c, s in sessoes
+                                               if s.get("status") == "active" and s.get("leitura_completa") is False]}
     dados["fila_cnpj"] = jobs.contagem()
     partes.insert(0, f"{len(ativas)}/{len(sessoes)} sessões ativas")
     if sessoes and not ativas:
@@ -164,7 +224,10 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
         partes.append("nenhuma sessão ativa")
     return {
         "versao": _estado["versao"], "grupo": config.APLOGS_GRUPO,
-        "host": socket.gethostname(), "intervalo_s": config.APLOGS_INTERVALO_S,
+        "host": ident["ip"] or ident["hostname"], "ambiente": config.APLOGS_AMBIENTE,
+        "repositorio": ident["repositorio"], "branch": ident["branch"], "commit": config.GIT_COMMIT,
+        "ip": ident["ip"], "chave": ident,
+        "intervalo_s": config.APLOGS_INTERVALO_S,
         "iniciado_em": _estado["iniciado_em"],
         "descricao": "API de sessões da Receita (Minhas Autorizações) + RPA Proc (etapa final do "
                      "rpa_proc_eletronica).",

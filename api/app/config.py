@@ -41,7 +41,10 @@ URL_AUTORIZACOES = os.getenv(
 HEADLESS          = _bool("HEADLESS", True)
 CHROMIUM_PATH     = os.getenv("CHROMIUM_PATH") or None   # vazio = Chromium do Playwright
 NAV_TIMEOUT_S     = _int("NAV_TIMEOUT_S", 45)            # tempo máx. para a página montar a tabela
-MAX_PAGINAS       = _int("MAX_PAGINAS", 30)              # páginas da tabela "Recebidas" lidas no máximo
+MAX_PAGINAS       = _int("MAX_PAGINAS", 100)             # páginas da tabela "Recebidas" lidas no máximo (por situação)
+# Sem filtro o portal só mostra "as últimas 100 autorizações". Com LEITURA_COMPLETA=1 a leitura
+# filtra a aba Recebidas por cada Situação (100 por página, todas as páginas) e junta tudo.
+LEITURA_COMPLETA  = _bool("LEITURA_COMPLETA", True)
 MAX_PARALELO      = _int("MAX_PARALELO", 3)              # sessões verificadas ao mesmo tempo
 USER_AGENT_PADRAO = os.getenv(
     "USER_AGENT",
@@ -67,6 +70,14 @@ APLOGS_NOME        = os.getenv("APLOGS_NOME", "RPA Procurações Eletrônicas").
 APLOGS_GRUPO       = os.getenv("APLOGS_GRUPO", "Receita").strip() or None
 APLOGS_INTERVALO_S = max(5, _int("APLOGS_INTERVALO_S", 30))                  # heartbeat
 APLOGS_NIVEL_LOG   = os.getenv("APLOGS_NIVEL_LOG", "INFO").strip().upper()   # nível mínimo dos logs enviados
+# Identificação no heartbeat (chave): IP da VPS onde o serviço roda e o repositório do GitHub.
+# Dentro do Docker o container não enxerga o IP da VPS (192.168.1.xxx): defina APLOGS_IP no .env.
+# Sem ele, usa o IP pelo qual o app/web acessou a API (cabeçalho Host) e, por último, o IP local.
+APLOGS_IP          = (os.getenv("APLOGS_IP") or os.getenv("HOST_IP") or "").strip()
+APLOGS_REPOSITORIO = os.getenv("APLOGS_REPOSITORIO", "Grupo-Studio/aplogin").strip()
+APLOGS_AMBIENTE    = os.getenv("APLOGS_AMBIENTE", "producao").strip() or None
+GIT_BRANCH         = os.getenv("GIT_BRANCH", "").strip() or None             # build arg (Dockerfile)
+GIT_COMMIT         = os.getenv("GIT_COMMIT", "").strip() or None             # build arg (Dockerfile)
 
 # ── Interface web (http://<IP>:<porta>/) ─────────────────────────────────────
 # Mesma senha de entrada do app desktop. Pode ser o texto (SECRET_LOGIN) ou o hash SHA-256 dele.

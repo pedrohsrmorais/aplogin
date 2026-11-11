@@ -38,6 +38,11 @@ Arquivos: `app/web.py` (entrada e sessão) e `app/web/` (`index.html`, `app.js`,
 2. **Status:** `session_status.py` abre a página num Chromium headless com a sessão,
    clica em *Recebidas* e lê a tabela (todas as páginas). Se tiver algum CNPJ/CPF, a sessão
    está **ativa**. Se cair no login ou vier vazia, está **inativa**.
+   **Limite de 100:** sem filtro, o portal só mostra *"as últimas 100 autorizações"* — nenhuma
+   paginação passa disso. Com `LEITURA_COMPLETA=1` (padrão), depois da lista sem filtro a leitura
+   filtra a aba por **cada Situação** (Exibir 100, todas as páginas, como o rpa_proc_eletronica)
+   e junta tudo. A sessão guarda `leitura_completa` (`true` = todas as situações; `false` = alguma
+   situação ficou incompleta; `null` = só a lista sem filtro) e `leitura_por_situacao` (lidos/total).
    A cada `KEEPALIVE_INTERVALO_S` a API refaz isso nas sessões ativas, para mantê-las vivas.
 3. **Consulta:** `GET /api/cnpj/{cnpj}` verifica todas as sessões e procura o CNPJ
    nas listas *Recebidas*. A resposta diz o certificado, a empresa, a validade e a situação.
@@ -178,6 +183,12 @@ repo `Grupo-Studio/aplogs`, porta 3070) e aparece lá como **RPA Procurações E
 - Se a aplogs estiver fora, a API segue normal: os envios falham em silêncio (um aviso no log) e os logs vão
   quando ela voltar, enquanto estiverem no buffer de memória.
 - `GET /api/health` mostra o estado da conexão em `aplogs`.
+- **Chave da instância no heartbeat:** IP da VPS + repositório. Vão nos campos da aplogs (`host` = IP,
+  `repositorio`, `branch`, `commit`), juntos em `chave` no corpo e em `dados.chave` (aparece no card).
+  - IP: `APLOGS_IP` do `.env` (recomendado: dentro do Docker o container não vê o IP da VPS); sem ele,
+    o IP pelo qual o app/web chamou a API (cabeçalho `Host`, ex.: `192.168.1.100:3068`); por último, o IP local.
+  - Repositório: `APLOGS_REPOSITORIO` (padrão `Grupo-Studio/aplogin`). Branch/commit: suba com
+    `GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build`.
 
 ## Subir com Docker
 

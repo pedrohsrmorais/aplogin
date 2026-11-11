@@ -142,6 +142,27 @@ def test_heartbeat_leva_a_rotina(fake_aplogs, rotina):
     assert "RPA desligado" in aplogs.montar_heartbeat()["mensagem"]
 
 
+def test_heartbeat_tem_ip_da_vps_e_repositorio(monkeypatch):
+    monkeypatch.setattr(config, "APLOGS_IP", "")
+    monkeypatch.setattr(config, "APLOGS_REPOSITORIO", "Grupo-Studio/aplogin")
+    monkeypatch.setattr(config, "GIT_BRANCH", "portal-receita")
+    monkeypatch.setattr(config, "GIT_COMMIT", "7180595f50013c70d80d547366dc03ce82333946")
+    aplogs._estado["ip_visto"] = None
+    aplogs.anotar_host("localhost:3068")                  # nome não conta
+    aplogs.anotar_host("192.168.1.100:3068")              # o app/web chamou a API pelo IP da VPS
+    hb = aplogs.montar_heartbeat()
+    assert hb["host"] == hb["ip"] == "192.168.1.100"
+    assert hb["repositorio"] == "Grupo-Studio/aplogin" and hb["branch"] == "portal-receita"
+    assert hb["commit"].startswith("7180595")
+    assert hb["chave"]["ip"] == "192.168.1.100" and hb["chave"]["repositorio"] == "Grupo-Studio/aplogin"
+    assert hb["chave"]["ip_origem"] == "host da requisição"
+    assert hb["dados"]["chave"] == {"ip": "192.168.1.100", "repositorio": "Grupo-Studio/aplogin",
+                                    "branch": "portal-receita", "commit": "7180595f5001"}
+    monkeypatch.setattr(config, "APLOGS_IP", "192.168.1.150")   # o .env manda
+    assert aplogs.montar_heartbeat()["chave"]["ip"] == "192.168.1.150"
+    aplogs._estado["ip_visto"] = None
+
+
 def test_saude_da_rotina(rotina):
     from datetime import datetime, timedelta
     from app.rpa_proc import registro

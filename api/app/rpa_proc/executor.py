@@ -185,10 +185,15 @@ class Execucao:
             por_fase[r.get("situacao") or "?"] = por_fase.get(r.get("situacao") or "?", 0) + 1
             if self.pendente(cache, r["documento_digitos"], nome_sessao, r.get("validade"), r.get("situacao")):
                 pendentes += 1
+        completa = sessao.get("leitura_completa")
+        aviso_espelho = ("" if completa else
+                         " (ATENÇÃO: o espelho veio da lista sem filtro, que mostra só as últimas 100 — "
+                         "a extração abaixo filtra por situação e percorre todas as páginas)" if completa is None else
+                         " (ATENÇÃO: a última leitura por situação ficou incompleta)")
         self.ev(f"{cert['nome']} → sessão '{nome_sessao}': plano pelo espelho do aplogin — {len(espelho)} na aba "
                 f"Recebidas ({', '.join(f'{k}: {v}' for k, v in sorted(por_fase.items()))}); "
-                f"{pendentes} pendente(s) para este modo.", tipo="plano", certificado=cert["nome"],
-                dados={"por_situacao": por_fase, "pendentes": pendentes})
+                f"{pendentes} pendente(s) para este modo{aviso_espelho}.", tipo="plano", certificado=cert["nome"],
+                dados={"por_situacao": por_fase, "pendentes": pendentes, "espelho_completo": completa})
 
         ctx = await navegador.criar_contexto(browser, sessao)
         page = None
@@ -257,23 +262,56 @@ class Execucao:
             await portal.setar_itens_por_pagina(page, sc, 100)
         return total
 
+    async def proxima_pagina(self, page, sc, cert, fase, pagina: int) -> bool:
+        """Avança a paginação. O contador "X-Y de TOTAL" é a referência: enquanto Y < TOTAL ainda
+        há página, mesmo que o botão pareça desabilitado (tenta de novo uma vez antes de desistir)."""
+        _de, ate, total = await portal.ler_indices(sc)
+        falta = bool(total) and ate < total
+        if not (await portal.ha_proxima_pagina(sc) or falta):
+            return False
+        for tentativa in (1, 2):
+            try:
+                if await portal.avancar_pagina(page, sc):
+                    return True
+            except Exception as e:
+                logger.warning(f"[{self.id}] {cert['nome']} [{fase}]: falha ao ir para a página {pagina + 1} "
+                               f"(tentativa {tentativa}): {e}")
+            await portal.pausa(2)
+        if falta:
+            self.ev(f"{cert['nome']} [{fase}]: a paginação parou na página {pagina} ({ate} de {total}).",
+                    nivel="erro", certificado=cert["nome"], fase=fase)
+        return False
+
+    def conferir_paginacao(self, cert, fase, total: int, vistos: set):
+        """Ao fim da fase: quantas linhas diferentes passaram contra o total do contador do filtro."""
+        if len(vistos) < total:
+            self.ev(f"{cert['nome']} [{fase}]: só {len(vistos)} de {total} item(ns) passaram pela paginação.",
+                    nivel="aviso", certificado=cert["nome"], fase=fase, dados={"vistos": len(vistos), "total": total})
+        else:
+            self.ev(f"{cert['nome']} [{fase}]: {len(vistos)} de {total} item(ns) percorridos.",
+                    certificado=cert["nome"], fase=fase)
+
     async def fase_leitura(self, ctx, page, cert, sessao, cert_id, fase):
         """Expirada / Cancelada / Ativa: lista estável — filtra, 100/página, linha a linha, avança."""
-        if not await self.filtrar(page, cert, fase):
+        total = await self.filtrar(page, cert, fase)
+        if not total:
             return
         sc = portal.escopo(page)
-        pagina = 1
+        pagina, vistos = 1, set()
         while True:
             await portal.checar_pagina(page)
             n = await portal.linhas(sc).count()
             for i in range(n):
                 self.checar_parada()
-                await self.item(ctx, page, portal.linhas(sc).nth(i), cert, sessao, cert_id, fase)
-            if await portal.ha_proxima_pagina(sc) and await portal.avancar_pagina(page, sc):
+                row = portal.linhas(sc).nth(i)
+                vistos.add(await portal.chave_da_linha(row))
+                await self.item(ctx, page, row, cert, sessao, cert_id, fase)
+            if await self.proxima_pagina(page, sc, cert, fase, pagina):
                 pagina += 1
                 self.ev(f"{cert['nome']} [{fase}]: página {pagina}.", certificado=cert["nome"], fase=fase)
                 continue
             break
+        self.conferir_paginacao(cert, fase, total, vistos)
 
     async def fase_em_analise(self, ctx, page, cert, sessao, cert_id):
         """Lista MUTÁVEL (validar um CNPJ o tira da lista; CPF fica). Igual ao RPA: conjunto
@@ -282,7 +320,7 @@ class Execucao:
         if not total:
             return
         sc = portal.escopo(page)
-        tratados, it, max_iter = set(), 0, total * 3 + 50
+        tratados, it, max_iter, pagina = set(), 0, total * 3 + 50, 1
         while it < max_iter:
             it += 1
             self.checar_parada()
@@ -294,7 +332,10 @@ class Execucao:
                     alvo = (i, chave)
                     break
             if alvo is None:
-                if await portal.ha_proxima_pagina(sc) and await portal.avancar_pagina(page, sc):
+                if await self.proxima_pagina(page, sc, cert, "Em Análise", pagina):
+                    pagina += 1
+                    self.ev(f"{cert['nome']} [Em Análise]: página {pagina}.", certificado=cert["nome"],
+                            fase="Em Análise")
                     continue
                 break
             idx, chave = alvo
@@ -303,6 +344,10 @@ class Execucao:
             if r is None:
                 continue
             await self.validar_item(page, sc, idx, chave, r, cert, sessao, cert_id)
+        if it >= max_iter:
+            self.ev(f"{cert['nome']} [Em Análise]: limite de iterações atingido (guarda anti-loop).",
+                    nivel="aviso", certificado=cert["nome"], fase="Em Análise")
+        self.conferir_paginacao(cert, "Em Análise", total, tratados)
 
     async def validar_item(self, page, sc, idx, chave, r, cert, sessao, cert_id):
         documento, validade = r["documento"], r["validade"]

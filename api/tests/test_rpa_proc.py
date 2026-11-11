@@ -166,6 +166,11 @@ def test_simulacao_nao_grava_nem_valida_e_compara_com_o_banco(client):
     assert "SIMULAÇÃO: validaria 11.111.111/0001-11" in msgs
     assert "123.456.789-09 é CPF — extraído mas NÃO validado" in msgs
     assert any(x["tipo"] == "plano" for x in ev)
+    # conferência da paginação contra o contador do filtro (Ativa tem 4 itens em páginas de 3)
+    assert "Studio Varejo [Ativa]: página 2." in msgs
+    assert "Studio Varejo [Ativa]: 4 de 4 item(ns) percorridos." in msgs
+    assert "Studio Varejo [Em Análise]: 2 de 2 item(ns) percorridos." in msgs
+    assert "passaram pela paginação" not in msgs and "a paginação parou" not in msgs
 
 
 def test_segunda_simulacao_usa_o_cache(client):

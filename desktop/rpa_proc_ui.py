@@ -133,10 +133,10 @@ class PaginaRpaProc:
         ctk.CTkLabel(cfg, justify="left", anchor="w", wraplength=420, text_color="gray60", text=(
             "Simulação: faz tudo, mas NÃO grava no banco e NÃO clica em Validar — compara cada procuração com o "
             "banco e mostra o que faria (use para validar o robô novo antes de desligar o antigo).\n"
-            "Produção: grava em cnpj_certificados (upsert por CNPJ + certificado + validade).")).pack(anchor="w", padx=10)
+            "Produção: grava em cnpj_certificados — Ativas numa linha por CNPJ; Expirada/Cancelada só atualizam linhas existentes; Em Análise não grava.")).pack(anchor="w", padx=10)
         self._rpa_validar = ctk.CTkCheckBox(cfg, text="Validar 'Em Análise' no portal (só em Produção)")
         self._rpa_validar.pack(anchor="w", padx=10, pady=(8, 0))
-        ctk.CTkLabel(cfg, text="Clica em Validar → Confirmar. Só CNPJ, nunca CPF, e só depois de gravado.",
+        ctk.CTkLabel(cfg, text="Clica em Validar → Confirmar. Só CNPJ, nunca CPF. Validada, ela entra no banco como Ativa.",
                      text_color="gray60", anchor="w", justify="left", wraplength=420).pack(anchor="w", padx=10, pady=(0, 10))
 
         linha = ctk.CTkFrame(cfg, fg_color="transparent")

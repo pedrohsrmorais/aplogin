@@ -62,7 +62,11 @@ Toda vez que o app abre, ele pede **nome** e **secret** (`SECRET_LOGIN`).
 - Depois de entrar, o topo mostra **"Bom dia, Fulano!"** (ou boa tarde / boa noite).
   As buscas feitas por você aparecem na Fila com o seu nome.
 - O botão **Secret** no canto troca de usuário.
-- No painel lateral, embaixo, aparece a versão da API. Se ela estiver desatualizada, o app avisa o que rodar na VM.
+- No painel lateral, embaixo, aparecem a versão do app e a da API. Se forem diferentes, o app avisa ao entrar:
+  - **"API desatualizada"** (a API é mais antiga que o app): mostra o que rodar na VM (`git pull origin portal-receita`
+    e `docker compose up -d --build`);
+  - **"App desatualizado"** (a API é mais nova que o app): gere o `.exe` de novo com o `build_exe.bat` (ou faça
+    `git pull origin portal-receita` se roda pelo Python). Telas e opções novas só aparecem no app atualizado.
 
 Navegação pelo painel lateral: **Sessões · CNPJs · Procurar · Fila**.
 

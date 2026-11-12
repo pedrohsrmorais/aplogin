@@ -118,9 +118,9 @@
             <h4>Modo</h4>
             <div class="segmentado" id="cfg-modo"><button data-modo="simulacao">Simulação</button><button data-modo="producao">Produção</button></div>
             <p class="fraco">Simulação: faz tudo, mas NÃO grava no banco e NÃO clica em Validar — compara cada procuração
-              com o banco e mostra o que faria. Produção: grava em cnpj_certificados (upsert por CNPJ + certificado + validade).</p>
+              com o banco e mostra o que faria. Produção: grava em cnpj_certificados — Ativas numa linha por CNPJ; Expirada/Cancelada só atualizam linhas existentes; Em Análise não grava.</p>
             <label><input type="checkbox" id="cfg-validar"> Validar 'Em Análise' no portal (só em Produção)</label>
-            <p class="fraco">Clica em Validar → Confirmar. Só CNPJ, nunca CPF, e só depois de gravado.</p>
+            <p class="fraco">Clica em Validar → Confirmar. Só CNPJ, nunca CPF. Validada, ela entra no banco como Ativa.</p>
             <div class="linha">Janela de horário: <input id="cfg-ini" class="hora"> até <input id="cfg-fim" class="hora"></div>
             <div class="linha">Intervalo entre execuções (min): <input id="cfg-intervalo" class="curto"></div>
             <p class="fraco">Início igual ao fim = o dia todo. Quando a janela fecha, a execução agendada para entre um certificado e outro.</p>

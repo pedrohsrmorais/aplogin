@@ -528,7 +528,16 @@ ROTULO_STATUS = {"active": ("● Ativa", COR_ATIVA), "inactive": ("● Inativa",
 
 PAGINAS = [ABA_SESSOES, ABA_CNPJS, ABA_PROCURAR, ABA_FILA, ABA_RPA]
 RECURSOS_NECESSARIOS = {"fila_cnpj", "espelho", "leituras", "rpa_proc", "logs", "rpa_proc_desfazer",
-                        "rpa_proc_gravar_simulacao"}
+                        "rpa_proc_gravar_simulacao", "rpa_proc_consolidado", "rpa_proc_apenas_novos"}
+VERSAO_APP = "2.9.0"              # sobe junto com a API (VERSAO em api/app/main.py)
+
+
+def _versao(texto: str) -> tuple:
+    """'2.9.0' → (2, 9, 0); texto estranho = (0,)."""
+    try:
+        return tuple(int(x) for x in str(texto).split("."))
+    except ValueError:
+        return (0,)
 
 
 def saudacao(nome: str) -> str:
@@ -692,7 +701,7 @@ class App(PaginaRpaProc, ctk.CTk):
                               command=lambda n=nome: self.mostrar(n))
             b.pack(fill="x", padx=10, pady=2)
             self._nav[nome] = b
-        self._api_info = ctk.CTkLabel(lateral, text=f"API\n{CONFIG['api_url']}", justify="left",
+        self._api_info = ctk.CTkLabel(lateral, text=f"App {VERSAO_APP}\nAPI {CONFIG['api_url']}", justify="left",
                                       text_color="gray55", font=ctk.CTkFont(size=11), wraplength=180)
         self._api_info.pack(side="bottom", anchor="w", padx=18, pady=14)
 
@@ -759,20 +768,32 @@ class App(PaginaRpaProc, ctk.CTk):
             self.carregar()
 
     def _conferir_api(self):
-        """Avisa se a API da VM está desatualizada (sem a fila/leituras deste app)."""
+        """Compara a versão do app com a da API e avisa quem estiver desatualizado:
+        API antiga (falta recurso que este app usa)  → atualizar a VM
+        app antigo (API com versão maior que o app)  → gerar o .exe de novo / git pull na máquina"""
         def fim(res, erro):
+            base = f"App {VERSAO_APP}\nAPI {CONFIG['api_url']}"
             if erro:
-                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✗ fora do ar", text_color=COR_INATIVA)
+                self._api_info.configure(text=f"{base}\n✗ API fora do ar", text_color=COR_INATIVA)
                 return
+            versao_api = res.get("versao") or "?"
             faltando = RECURSOS_NECESSARIOS - set(res.get("recursos") or [])
-            if faltando:
-                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color="#d68910")
+            if faltando or _versao(versao_api) < _versao(VERSAO_APP):
+                self._api_info.configure(text=f"{base}\n⚠ API desatualizada ({versao_api})", text_color="#d68910")
                 messagebox.showwarning("API desatualizada", (
-                    f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
-                    "Na VM, na pasta do projeto, rode:\n    git pull origin portal-receita\n    docker compose up -d --build"))
+                    f"A API em {CONFIG['api_url']} está na versão {versao_api}, mais antiga que este app ({VERSAO_APP})."
+                    + (f"\nFalta na API: {', '.join(sorted(faltando))}." if faltando else "")
+                    + "\n\nNa VM, na pasta do projeto, rode:\n    git pull origin portal-receita\n"
+                      "    docker compose up -d --build"))
+            elif _versao(versao_api) > _versao(VERSAO_APP):
+                self._api_info.configure(text=f"{base}\n⚠ APP desatualizado (API {versao_api})", text_color="#d68910")
+                messagebox.showwarning("App desatualizado", (
+                    f"Este app está na versão {VERSAO_APP}, mas a API já está na {versao_api}.\n"
+                    "Telas e opções novas (ex.: checkboxes do RPA Proc) não aparecem neste app.\n\n"
+                    "Use o .exe novo (gerado com o build_exe.bat a partir da branch portal-receita) ou, rodando pelo "
+                    "Python, faça:\n    git pull origin portal-receita"))
             else:
-                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}",
-                                         text_color=COR_ATIVA)
+                self._api_info.configure(text=f"{base}\n✓ versão {versao_api}", text_color=COR_ATIVA)
         self.em_thread(api.health, fim)
 
     # ── Navegação (painel lateral) ───────────────────────────────────────────

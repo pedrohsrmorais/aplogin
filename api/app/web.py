@@ -3,23 +3,27 @@ web.py
 ======
 Interface web (acompanhar e administrar as sessões pelo navegador): http://<IP da VM>:<porta>/
 
-Entrada igual à do app: nome + SECRET_LOGIN (do .env da API). Conferido NO SERVIDOR:
-o navegador nunca recebe o SECRET_LOGIN nem o API_SECRET.
+Entrada com o login central (apusers): e-mail + senha, conferidos pelo apusers.
 
-  POST /web/entrar   {nome, secret}  → cookie de sessão (assinado, HttpOnly, SameSite=Strict)
-  POST /web/sair                      → apaga o cookie
-  GET  /web/eu                        → quem está logado (401 se ninguém)
+  POST /web/entrar   {email, senha}  → cookie de sessão (assinado, HttpOnly, SameSite=Strict)
+  POST /web/sair                      → encerra a sessão (aqui e no apusers) e apaga o cookie
+  GET  /web/eu                        → quem está logado + permissões (401 se ninguém)
   GET  /                              → a página (api/app/web/index.html)
 
-Com o cookie, a página usa as mesmas rotas /api/... do app (main.autenticar aceita o cookie).
+A sessão fica AQUI no servidor (DATA_DIR/web_sessoes.json): o cookie leva só um id aleatório assinado.
+Os tokens do apusers nunca chegam ao navegador, e a renovação do token (que é de uso único) acontece
+uma vez só, com trava, mesmo com várias abas pedindo ao mesmo tempo.
+
+Com o cookie, a página usa as mesmas rotas /api/... do app (autorizacao.quem_chama aceita o cookie).
 Proteções:
   - pedidos que mudam algo (POST/PUT/DELETE) exigem também o header X-Web: 1, que outro site
     não consegue mandar (proteção contra CSRF); o cookie é SameSite=Strict
-  - 5 secrets errados seguidos no mesmo IP → bloqueado por 5 minutos
+  - tentativas de senha: limitadas pelo apusers, pelo IP de quem está no navegador (repassado)
   - rotas que entregam cookies das sessões (reservas e credenciais) continuam só para o app e as
-    automações (x-api-secret)
+    automações
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -34,16 +38,16 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config
+from . import acesso, config
 
 logger = logging.getLogger("web")
 router = APIRouter()
 
 COOKIE = "receita_web"
 PASTA = Path(__file__).parent / "web"
-MAX_ERROS, BLOQUEIO_S = 5, 300
-_erros: dict[str, list[float]] = {}
 _chave: bytes | None = None
+_sessoes: dict[str, dict] | None = None      # id → {access_token, refresh_token, expira, usuario}
+_travas: dict[str, asyncio.Lock] = {}
 
 
 def _chave_assinatura() -> bytes:
@@ -64,27 +68,14 @@ def _chave_assinatura() -> bytes:
     return _chave
 
 
-def configurado() -> bool:
-    return bool(config.SECRET_LOGIN or config.SECRET_LOGIN_SHA256)
-
-
-def secret_ok(valor: str) -> bool:
-    valor = valor or ""
-    if config.SECRET_LOGIN:
-        return hmac.compare_digest(valor, config.SECRET_LOGIN)
-    if config.SECRET_LOGIN_SHA256:
-        return hmac.compare_digest(hashlib.sha256(valor.encode()).hexdigest(), config.SECRET_LOGIN_SHA256)
-    return False
-
-
 def _assinar(dados: dict) -> str:
     corpo = base64.urlsafe_b64encode(json.dumps(dados, ensure_ascii=False).encode()).decode().rstrip("=")
     assinatura = hmac.new(_chave_assinatura(), corpo.encode(), hashlib.sha256).hexdigest()
     return f"{corpo}.{assinatura}"
 
 
-def usuario(request: Request) -> str | None:
-    """Nome de quem entrou pela web (cookie válido e não vencido), ou None."""
+def _ler_cookie(request: Request) -> str | None:
+    """Id da sessão web no cookie (assinatura certa e não vencido), ou None."""
     token = request.cookies.get(COOKIE) or ""
     corpo, _, assinatura = token.partition(".")
     if not corpo or not assinatura:
@@ -98,55 +89,137 @@ def usuario(request: Request) -> str | None:
         return None
     if dados.get("exp", 0) < time.time():
         return None
-    return dados.get("nome")
+    return dados.get("sid")
 
 
-def _ip(request: Request) -> str:
-    return request.client.host if request.client else "?"
+# ── Sessões web (no servidor) ────────────────────────────────────────────────
+
+def _arquivo() -> Path:
+    return config.DATA_DIR / "web_sessoes.json"
+
+
+def _todas() -> dict[str, dict]:
+    global _sessoes
+    if _sessoes is None:
+        try:
+            _sessoes = json.loads(_arquivo().read_text())
+        except (FileNotFoundError, ValueError):
+            _sessoes = {}
+        agora = time.time()
+        _sessoes = {k: v for k, v in _sessoes.items() if v.get("expira", 0) > agora}
+    return _sessoes
+
+
+def _gravar():
+    arquivo = _arquivo()
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
+    temporario = arquivo.with_suffix(".tmp")
+    temporario.write_text(json.dumps(_todas()))
+    try:
+        os.chmod(temporario, 0o600)
+    except OSError:
+        pass
+    temporario.replace(arquivo)
+
+
+def _descartar(sid: str):
+    if _todas().pop(sid, None) is not None:
+        _gravar()
+    _travas.pop(sid, None)
+
+
+async def usuario(request: Request) -> acesso.Usuario | None:
+    """Quem está logado pela web (None = ninguém). Renova o token do apusers quando ele vence.
+    Acesso tirado / usuário desativado: a sessão é descartada e o erro (403) sobe com o motivo.
+    apusers fora do ar: o erro (503) sobe e a sessão é mantida."""
+    sid = _ler_cookie(request)
+    s = _todas().get(sid) if sid else None
+    if not s:
+        return None
+    try:
+        return await acesso.usuario_do_token(s["access_token"], "web")
+    except HTTPException as e:
+        codigo = (e.detail or {}).get("codigo") if isinstance(e.detail, dict) else None
+        if e.status_code == 503:
+            raise
+        if codigo != "token_expirado":
+            _descartar(sid)
+            if e.status_code == 403:
+                raise
+            return None
+    # Token vencido: renova uma vez só (o refresh é de uso único), mesmo com vários pedidos juntos.
+    antigo = s["access_token"]
+    async with _travas.setdefault(sid, asyncio.Lock()):
+        s = _todas().get(sid)
+        if not s:
+            return None
+        if s["access_token"] == antigo:
+            try:
+                novos = await acesso.renovar(s["refresh_token"])
+            except HTTPException as e:
+                if e.status_code == 503:
+                    raise
+                _descartar(sid)
+                return None
+            s.update(access_token=novos["access_token"], refresh_token=novos["refresh_token"])
+            _gravar()
+    try:
+        return await acesso.usuario_do_token(s["access_token"], "web")
+    except HTTPException as e:
+        if e.status_code == 503:
+            raise
+        _descartar(sid)
+        return None
+
+
+def _ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
 
 
 class Entrada(BaseModel):
-    nome: str
-    secret: str
+    email: str
+    senha: str
 
 
 @router.post("/web/entrar")
 async def entrar(e: Entrada, request: Request, response: Response):
-    ip = _ip(request)
-    agora = time.time()
-    recentes = [t for t in _erros.get(ip, []) if agora - t < BLOQUEIO_S]
-    _erros[ip] = recentes
-    if len(recentes) >= MAX_ERROS:
-        raise HTTPException(429, f"Muitas tentativas erradas. Tente de novo em {int(BLOQUEIO_S - (agora - recentes[0])) // 60 + 1} min.")
-    nome = " ".join((e.nome or "").split())[:60]
-    if not nome:
-        raise HTTPException(400, "Digite seu nome.")
-    if not configurado():
-        raise HTTPException(503, "SECRET_LOGIN não configurado no .env da API.")
-    if not secret_ok(e.secret):
-        recentes.append(agora)
-        logger.warning(f"[web] secret incorreto para '{nome}' (IP {ip}, {len(recentes)}/{MAX_ERROS})")
-        raise HTTPException(401, "Secret incorreto.")
-    _erros.pop(ip, None)
+    email = (e.email or "").strip().lower()
+    if not email or not e.senha:
+        raise acesso.erro(400, "Digite o e-mail e a senha.", "requisicao_invalida")
+    tokens, u = await acesso.login(email, e.senha, _ip(request), "web")
+    sid = secrets.token_urlsafe(32)
     validade = int(config.WEB_SESSAO_HORAS * 3600)
-    response.set_cookie(COOKIE, _assinar({"nome": nome, "exp": int(agora) + validade}), max_age=validade,
+    expira = int(time.time()) + validade
+    _todas()[sid] = {"access_token": tokens["access_token"], "refresh_token": tokens["refresh_token"],
+                     "expira": expira, "usuario": u.email}
+    _gravar()
+    response.set_cookie(COOKIE, _assinar({"sid": sid, "exp": expira}), max_age=validade,
                         httponly=True, samesite="strict", secure=False, path="/")
-    logger.info(f"[web] {nome} entrou pela web (IP {ip})")
-    return {"ok": True, "nome": nome, "expira_em_h": config.WEB_SESSAO_HORAS}
+    return {"ok": True, "usuario": u.publico(), "expira_em_h": config.WEB_SESSAO_HORAS}
 
 
 @router.post("/web/sair")
-async def sair(response: Response):
+async def sair(request: Request, response: Response):
+    sid = _ler_cookie(request)
+    s = _todas().get(sid) if sid else None
+    if s:
+        u = None
+        try:
+            u = await acesso.usuario_do_token(s["access_token"], "web")
+        except HTTPException:
+            pass
+        await acesso.sair(s["access_token"], u)
+        _descartar(sid)
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
 
 
 @router.get("/web/eu")
 async def eu(request: Request):
-    nome = usuario(request)
-    if not nome:
-        raise HTTPException(401, "Não autenticado")
-    return {"ok": True, "nome": nome}
+    u = await usuario(request)
+    if not u:
+        raise acesso.erro(401, "Não autenticado", "nao_autenticado")
+    return {"ok": True, "usuario": u.publico(), "papeis": acesso.PAPEIS}
 
 
 @router.get("/", include_in_schema=False)

@@ -1,5 +1,5 @@
 # Sobe a API de sessões da Receita Federal.
-#   cp .env.example .env    (troque o API_SECRET e preencha o SECRET_LOGIN)
+#   cp .env.example .env    (troque o API_SECRET e preencha APUSERS_URL + APUSERS_KEY)
 #   docker compose up -d --build
 #   (com commit/branch no heartbeat da aplogs:
 #    GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build)

@@ -8,21 +8,38 @@
 </head>
 <body>
 
-<!-- Entrada (igual ao app: nome + secret) -->
+<!-- Entrada: login central do grupo (apusers), o mesmo e-mail e senha de todos os sistemas -->
 <div id="entrada" class="cobertura">
-  <form id="form-entrar" class="caixa-entrada" autocomplete="off">
+  <form id="form-entrar" class="caixa-entrada" autocomplete="on">
     <h2>Sessões da Receita Federal</h2>
-    <p class="fraco">Informe seu nome e o secret para usar.</p>
-    <input id="entrar-nome" placeholder="Seu nome" maxlength="60" required>
-    <input id="entrar-secret" type="password" placeholder="Secret" required>
+    <p class="fraco">Entre com o seu usuário do login central do grupo.</p>
+    <input id="entrar-email" type="email" placeholder="E-mail" autocomplete="username" maxlength="191" required>
+    <input id="entrar-senha" type="password" placeholder="Senha" autocomplete="current-password" required>
     <div id="entrar-erro" class="erro"></div>
     <button type="submit" class="btn azul largo">Entrar</button>
+    <p class="fraco rodape-entrada">Não tem conta? <a href="#" id="link-cadastro">Criar conta</a></p>
+  </form>
+  <form id="form-cadastro" class="caixa-entrada escondido" autocomplete="on">
+    <h2>Criar conta</h2>
+    <p class="fraco">O administrador aprova antes do primeiro acesso. Aprovada, a conta já vem com acesso a este sistema.</p>
+    <input id="cad-nome" placeholder="Nome completo" autocomplete="name" minlength="2" maxlength="160" required>
+    <input id="cad-email" type="email" placeholder="E-mail" autocomplete="username" maxlength="191" required>
+    <input id="cad-area" placeholder="Área / setor (opcional)" maxlength="120">
+    <input id="cad-cargo" placeholder="Cargo (opcional)" maxlength="120">
+    <input id="cad-senha" type="password" placeholder="Senha (mínimo 8)" autocomplete="new-password" minlength="8" required>
+    <input id="cad-confirmar" type="password" placeholder="Repita a senha" autocomplete="new-password" required>
+    <textarea id="cad-justificativa" rows="2" maxlength="1000" placeholder="Para que você precisa de acesso? (opcional)"></textarea>
+    <div id="cad-erro" class="erro"></div>
+    <div id="cad-ok" class="ok escondido"></div>
+    <button type="submit" class="btn azul largo" id="btn-cadastrar">Enviar cadastro</button>
+    <p class="fraco rodape-entrada"><a href="#" id="link-entrar">Voltar ao login</a></p>
   </form>
 </div>
 
 <header class="topo">
   <h1 id="saudacao">Sessões da Receita Federal</h1>
-  <button id="btn-secret" class="btn cinza">🔑 Secret</button>
+  <span id="papel" class="papel"></span>
+  <button id="btn-sair" class="btn cinza">Sair</button>
 </header>
 
 <div class="corpo">

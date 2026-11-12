@@ -12,6 +12,68 @@ O login não é automatizado. O operador loga cada sessão pelo app desktop (`de
 > (`Grupo-Studio/aprap`, orquestrador de automações), módulo *RPA Procurações Eletrônicas*, que pega as
 > sessões por `POST /api/reservas`. A branch `portal-receita` continua com a versão antiga (tudo junto).
 
+## Quem entra e o que pode (login central)
+
+Desde a 3.1, **quem vê qualquer coisa precisa estar autenticado**:
+- **Pessoas** (interface web e app desktop) entram com o **e-mail e a senha do apusers**, o login central do grupo.
+  O apusers diz quem é a pessoa e qual o **papel** dela neste serviço.
+- **Automações** (aprap e outros robôs) continuam com o header `x-api-secret`: são máquinas, não pessoas, e não
+  dependem do apusers. Se o apusers cair, elas seguem funcionando.
+
+| Papel (no apusers) | Pode |
+|---|---|
+| `visualizador` (padrão de quem tem acesso sem papel) | Ver sessões, reservas e logs |
+| `operador` | Também logar sessões, verificar, **Usar sessão** e liberar reserva de automação |
+| `gestor` | Também apagar o login de uma sessão e ver as credenciais (só no app) |
+
+- **Declarados pelo aplogin.** Ao subir, a API declara os três papéis no apusers. O administrador escolhe o papel de
+  cada pessoa no painel do apusers, na página do serviço ou na do usuário.
+- **Ninguém tem acesso implícito.** Nem o admin do apusers. Num serviço restrito, quem tenta entrar sem acesso recebe
+  "Acesso restrito", e o pedido cai nas **Pendências** do apusers.
+- **Na tela.** Botão que o papel não permite fica desabilitado. A API confere de novo em toda chamada (`403 sem_permissao`).
+- **Mudanças valem sem reabrir o app.** Trocar o papel, tirar o acesso ou desativar a pessoa no apusers vale em até
+  **30 s** (cache da conferência do token).
+
+**A chave do apusers fica só no servidor.**
+- O app desktop **não carrega segredo nenhum**: manda e-mail e senha para esta API, que fala com o apusers com a
+  `APUSERS_KEY` e devolve o token pessoal (vale 15 min e o app renova sozinho).
+- A web guarda a sessão **no servidor**: o cookie leva só um id assinado, e os tokens nunca chegam ao navegador.
+- **Atualizando da 3.0:** os `.exe` antigos tinham o `API_SECRET` embutido. **Troque o `API_SECRET`** no `.env`
+  (e nas automações) depois de distribuir o app novo.
+
+### Atividade (tempo de tela, ações, presença)
+
+O painel do apusers mostra, por pessoa, o tempo em cada tela, as ações e "o que está fazendo agora".
+
+| O quê | Quem manda | Como |
+|---|---|---|
+| **Ações** (`verificar_sessao`, `verificar_certificado`, `verificar_todas`, `logar_sessao`, `usar_sessao`, `devolver_sessao`, `liberar_sessao`, `apagar_login`, `ver_credenciais`) | **A própria API**, na rota que executou (só se deu certo) | Web e app ficam iguais, e ninguém deixa de registrar |
+| **Tempo de tela** (páginas *Sessões*, *Reservas*, *Logs*) e **presença** (tela, "o que está fazendo", ativo/ocioso/saiu) | **O app e a web**, que são os únicos que sabem | `POST /api/atividade`, no formato do apusers; a API só põe o id da pessoa e repassa |
+
+- **Ocioso:** 5 min sem mexer no app/página (ou janela minimizada / aba escondida) para de contar tempo de tela.
+- **Origem:** os eventos levam `metadata.origem` = `app` ou `web` (e `modulo`, `app`, `maquina` no desktop).
+- **Envio:** vai em lote, em segundo plano. O apusers fora do ar nunca atrasa nem derruba uma rota.
+
+### Rotas do login central
+
+| Método | Rota | Quem | O que faz |
+|---|---|---|---|
+| POST | `/api/auth/login` | app desktop | `{email, senha}` → `access_token`, `refresh_token`, `usuario {id, email, nome, papel, permissoes}` |
+| POST | `/api/auth/refresh` | app desktop | `{refresh_token}` → par novo (o antigo deixa de valer) |
+| POST | `/api/auth/logout` | app desktop (Bearer) | Encerra a sessão no apusers |
+| POST | `/api/auth/cadastro` | qualquer um | `{email, nome, senha, area?, cargo?, justificativa?}` → conta **pendente**; aprovada, já entra com acesso aqui |
+| GET  | `/api/eu` | app (Bearer) ou web | Usuário, papel e permissões |
+| POST | `/api/atividade` | app (Bearer) ou web | `{events: [...], presence: {screen, activity, status}}` (formato do apusers) |
+| POST | `/web/entrar` · `/web/sair` · GET `/web/eu` | web | Entrada da interface web (cookie) |
+
+Erros do login central vêm com `codigo` estável:
+- `credenciais_invalidas`, `acesso_restrito` (com `pedido`), `usuario_pendente`;
+- `token_expirado` (o app renova), `sem_permissao`, `so_app`;
+- `login_central_fora` / `login_central_mal_configurado` (503).
+
+Arquivos: `app/acesso.py` (apusers, papéis, permissões, atividade), `app/autorizacao.py` (quem chama + `exigir()`),
+`app/rotas_acesso.py`, `app/web.py`, e `app/apusers_client.py` (copiado do apusers, não edite).
+
 ## Estados de uma sessão
 
 Uma sessão é o par **certificado + número** (ex.: certificado 8, sessão 3; aparece como `8-3`).
@@ -61,8 +123,8 @@ sem_login ──login──▶ active ◀──concluir── busy
 
 ## Reservas (para as automações)
 
-Todas as rotas de reserva exigem o header `x-api-secret` (o mesmo `API_SECRET` do `.env`).
-Elas não aceitam a sessão da interface web.
+As rotas de reserva aceitam o header `x-api-secret` (automações) ou o token de uma pessoa com papel `operador`/`gestor`
+pelo app desktop (o **Usar sessão**; o nome da pessoa vai na frente do `cliente`). Nunca aceitam a sessão da interface web.
 
 ### `POST /api/reservas`: reservar uma sessão
 
@@ -169,7 +231,8 @@ except Exception as e:
 
 ## Rotas de sessões
 
-Todas exigem o header `x-api-secret`, menos `/api/health`.
+Todas exigem autenticação, menos `/api/health`: `x-api-secret` (automações, pode tudo) ou uma pessoa (app/web),
+conforme o papel: ver = qualquer papel; verificar, logar, liberar = `operador`; apagar e credenciais = `gestor`.
 - `{cert}`: id do certificado (1–9), o CNPJ dele ou o `profile_key`.
 - `{n}`: número da sessão (1 a `SESSOES_POR_CERTIFICADO`).
 
@@ -187,7 +250,7 @@ Todas exigem o header `x-api-secret`, menos `/api/health`.
 | POST | `/api/sessions/{cert}/{n}/cookies` | Recebe o login do app desktop (`cookies`, `origin`, `local_storage`, `session_storage`, `user_agent`, `titular_cnpj`). Ocupada: `409` |
 | POST | `/api/sessions/{cert}/{n}/liberar` | Tira a reserva de uma automação travada. A sessão é verificada antes de voltar |
 | DELETE | `/api/sessions/{cert}/{n}` | Apaga o login salvo (volta a "sem login"). Ocupada: `409` |
-| GET  | `/api/sessions/{cert}/{n}/credenciais` | Cookies + storage **sem reservar** (inspeção pelo time). Só com o `x-api-secret`. Automações devem usar `/api/reservas` |
+| GET  | `/api/sessions/{cert}/{n}/credenciais` | Cookies + storage **sem reservar** (inspeção pelo time). `x-api-secret` ou `gestor` pelo app (nunca pela web). Automações devem usar `/api/reservas` |
 | GET  | `/api/sessions/{cert}/{n}/html` | HTML da última verificação (para ajustar os seletores) |
 
 **Mudou em relação à versão 2.x.** As rotas de sessão ganharam o `/{n}`. Saíram:
@@ -199,10 +262,12 @@ Todas exigem o header `x-api-secret`, menos `/api/health`.
 
 A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no Docker.
 
-- **Entrada:** nome + `SECRET_LOGIN`, o mesmo do app. A conferência é feita no servidor.
-- **Sessão:** um cookie assinado e HttpOnly, válido por `WEB_SESSAO_HORAS`.
+- **Entrada:** e-mail + senha do login central (apusers). Tem também **Criar conta** (fica pendente até o admin aprovar).
+- **Sessão:** guardada no servidor (`/data/web_sessoes.json`); o cookie (assinado, HttpOnly, SameSite=Strict) leva só
+  um id e vale por `WEB_SESSAO_HORAS`. O token do apusers é renovado sozinho, uma vez só, mesmo com várias abas.
   - Ações que mudam algo exigem também o header `X-Web` (proteção contra CSRF).
-  - 5 secrets errados seguidos no mesmo IP bloqueiam por 5 minutos.
+  - Tentativas de senha: limitadas pelo apusers, pelo IP de quem está no navegador.
+- **Botões:** seguem o papel da pessoa (ver a tabela em *Quem entra e o que pode*).
 - **Sessões:** cada certificado com as suas sessões e o status de cada uma. Tem *Verificar* (sessão, certificado,
   todas) e *Liberar*.
 - **Reservas:** o que está em uso, por qual automação, desde quando, quando vence, e quem está esperando.
@@ -246,7 +311,8 @@ Na raiz do repositório:
 cp .env.example .env
 ```
 
-Edite o `API_SECRET` no `.env`. Depois:
+Edite o `API_SECRET` e preencha `APUSERS_URL` + `APUSERS_KEY` no `.env` (o painel do apusers mostra as duas ao
+cadastrar o serviço). Depois:
 
 ```bash
 docker compose up -d --build
@@ -266,6 +332,10 @@ docker compose cp receita-api:/data/sessions ./sessions_backup
 ```
 
 ## Testes
+
+`tests/mock_apusers.py` é uma réplica do apusers (login, verificação, renovação, atividade) com usuários de cada
+papel. `tests/test_acesso.py` e `tests/test_web.py` cobrem o login central: app e web, permissões, renovação,
+revogação, atividade, apusers fora do ar.
 
 `tests/mock_receita.py` é uma réplica local da página: SPA com abas, tabela `datatable-body-row`/`datatable-body-cell`,
 paginação gov.br e redirecionamento para o login sem sessão. Os testes rodam a API inteira contra ela:

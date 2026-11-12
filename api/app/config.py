@@ -87,8 +87,14 @@ APLOGS_AMBIENTE    = os.getenv("APLOGS_AMBIENTE", "producao").strip() or None
 GIT_BRANCH         = os.getenv("GIT_BRANCH", "").strip() or None             # build arg (Dockerfile)
 GIT_COMMIT         = os.getenv("GIT_COMMIT", "").strip() or None             # build arg (Dockerfile)
 
+# ── Login central (apusers) ──────────────────────────────────────────────────
+# Quem usa a web e o app desktop entra com o e-mail e a senha do apusers (login central do grupo).
+# A chave do serviço fica SÓ aqui no servidor: o app desktop não carrega chave nenhuma.
+# Sem as duas, ninguém entra pela web nem pelo app (as automações, com x-api-secret, seguem funcionando).
+APUSERS_URL = os.getenv("APUSERS_URL", "").strip().rstrip("/")
+APUSERS_KEY = os.getenv("APUSERS_KEY", "").strip()
+# Papel de quem tem acesso ao serviço sem papel definido no apusers (o mínimo: só ver).
+PAPEL_PADRAO = os.getenv("PAPEL_PADRAO", "visualizador").strip() or "visualizador"
+
 # ── Interface web (http://<IP>:<porta>/) ─────────────────────────────────────
-# Mesma senha de entrada do app desktop. Pode ser o texto (SECRET_LOGIN) ou o hash SHA-256 dele.
-SECRET_LOGIN        = os.getenv("SECRET_LOGIN", "").strip()
-SECRET_LOGIN_SHA256 = os.getenv("SECRET_LOGIN_SHA256", "").strip().lower()
-WEB_SESSAO_HORAS    = max(1, _int("WEB_SESSAO_HORAS", 12))      # depois disso pede o secret de novo
+WEB_SESSAO_HORAS    = max(1, _int("WEB_SESSAO_HORAS", 12))      # depois disso pede o login de novo

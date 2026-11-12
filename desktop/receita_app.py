@@ -20,18 +20,22 @@ O que faz:
   - PÁGINA RESERVAS: as sessões em uso pelas automações e quem está esperando na fila.
     "Liberar" tira a reserva de uma automação travada.
 
+Entrada: login central do grupo (apusers), com e-mail e senha. O app manda para a API do aplogin, que
+fala com o apusers; o app NÃO carrega chave nenhuma (nem API_SECRET, nem a chave do apusers). Recebe só
+o token pessoal da pessoa, que vence em minutos e é renovado sozinho enquanto o app está aberto.
+O que cada um pode fazer vem do papel no apusers (visualizador, operador, gestor).
+Tempo de tela, ocioso e "o que está fazendo" vão para a API (POST /api/atividade).
+
 Configuração (formato .env), da menor para a maior prioridade:
     1. padrão:  API_URL=http://192.168.1.100:3068
     2. embutida no .exe: o desktop/.env usado no build (build_exe.bat)
     3. arquivo .env na mesma pasta do .exe (ou do .py)
-    4. variáveis de ambiente API_URL / API_SECRET
+    4. variável de ambiente API_URL
 
 Rodar:   python receita_app.py          (pip install -r requirements.txt)
 Gerar:   build_exe.bat                  (Windows → entrega\\receita_app.exe)
 """
 
-import hashlib
-import hmac
 import json
 import os
 import platform
@@ -43,7 +47,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import TclError, messagebox, ttk
 from urllib.parse import urlparse
 
 import customtkinter as ctk
@@ -75,34 +79,19 @@ def ler_env(arquivo: Path) -> dict:
     return valores
 
 
-CHAVES_CONFIG = ("API_URL", "API_SECRET", "SECRET_LOGIN", "SECRET_LOGIN_SHA256", "ULTIMO_USUARIO")
+# API_SECRET e SECRET_LOGIN da versão anterior são IGNORADOS: o app não carrega mais chave nenhuma.
+CHAVES_CONFIG = ("API_URL", "ULTIMO_EMAIL")
 
 
 def _carregar_config() -> dict:
-    cfg = {"API_URL": API_URL_PADRAO, "API_SECRET": "", "SECRET_LOGIN": "", "SECRET_LOGIN_SHA256": "",
-           "ULTIMO_USUARIO": ""}
+    cfg = {"API_URL": API_URL_PADRAO, "ULTIMO_EMAIL": ""}
     ambiente = {k: os.environ[k] for k in CHAVES_CONFIG if os.environ.get(k)}
     for fonte in (ler_env(ENV_EMBUTIDO), ler_env(ENV_LOCAL), ambiente):
-        cfg.update({k.upper(): v for k, v in fonte.items() if k.upper() in cfg and v})   # secret_login = SECRET_LOGIN
+        cfg.update({k.upper(): v for k, v in fonte.items() if k.upper() in cfg and v})   # api_url = API_URL
     url = cfg["API_URL"].rstrip("/")
     if "://" not in url:
         url = "http://" + url          # aceita "192.168.1.100:3068"
-    return {"api_url": url, "api_secret": cfg["API_SECRET"], "secret_login": cfg["SECRET_LOGIN"],
-            "secret_login_sha256": cfg["SECRET_LOGIN_SHA256"].lower(), "ultimo_usuario": cfg["ULTIMO_USUARIO"]}
-
-
-def login_configurado() -> bool:
-    return bool(CONFIG["secret_login"] or CONFIG["secret_login_sha256"])
-
-
-def secret_login_ok(valor: str) -> bool:
-    """Confere o SECRET_LOGIN. No .exe vai só o hash (SHA-256), não o secret em texto."""
-    valor = valor or ""
-    if CONFIG["secret_login"]:
-        return hmac.compare_digest(valor, CONFIG["secret_login"])
-    if CONFIG["secret_login_sha256"]:
-        return hmac.compare_digest(hashlib.sha256(valor.encode()).hexdigest(), CONFIG["secret_login_sha256"])
-    return False
+    return {"api_url": url, "ultimo_email": cfg["ULTIMO_EMAIL"]}
 
 
 def salvar_env_local(chave: str, valor: str):
@@ -127,7 +116,11 @@ RENOVAR_USO_S    = 10 * 60         # o "Usar sessão" renova a própria reserva 
 DURACAO_USO_S    = 30 * 60
 ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
 RE_CNPJ          = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
-RECURSOS_NECESSARIOS = {"multi_sessoes", "reservas"}
+RECURSOS_NECESSARIOS = {"multi_sessoes", "reservas", "login_central"}
+OCIOSO_S         = 5 * 60          # sem mexer no app por isso = "ocioso" (o tempo de tela para de contar)
+CORTE_TELA_S     = 5 * 60          # tela aberta há mais que isso: manda o pedaço (perde pouco se o app cair)
+ATIVIDADE_MS     = 60 * 1000       # presença + tempo de tela vão para a API a cada minuto
+MODULO           = "Gerenciador de sessões"
 
 CHROME_PATHS = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -159,34 +152,124 @@ def so_digitos(v) -> str:
 
 # ── API ───────────────────────────────────────────────────────────────────────
 
-class Api:
-    def __init__(self, url: str, secret: str):
-        self.url, self.secret = url, secret
-        self.cliente = f"{os.getenv('USERNAME') or os.getenv('USER') or '?'} ({platform.node()})"
+class ErroApi(RuntimeError):
+    def __init__(self, mensagem: str, codigo: str | None = None, status: int | None = None, corpo: dict | None = None):
+        super().__init__(mensagem)
+        self.codigo, self.status, self.corpo = codigo, status, corpo or {}
 
-    def _req(self, metodo: str, caminho: str, timeout: float = 30, **kw) -> dict:
+
+class SessaoExpirada(ErroApi):
+    """O login venceu e não deu para renovar (ou o acesso foi tirado no apusers): é preciso entrar de novo."""
+
+
+# Respostas que significam "a pessoa não pode mais usar o app agora" (o app volta para a entrada).
+CODIGOS_SAIR = {"acesso_restrito", "usuario_inativo", "usuario_pendente", "servico_desativado"}
+
+
+class Api:
+    """Fala só com a API do aplogin. Guarda o token da pessoa na memória (nunca em disco) e renova
+    sozinho quando ele vence. A renovação é de uso único: uma trava garante que só uma thread renova."""
+
+    def __init__(self, url: str):
+        self.url = url
+        self.cliente = f"app, {platform.node()}"       # a API põe o nome da pessoa na frente
+        self.usuario = None                           # {id, email, nome, papel, permissoes}
+        self._access = self._refresh = None
+        self._trava = threading.Lock()
+
+    @property
+    def logado(self) -> bool:
+        return self._access is not None
+
+    def pode(self, acao: str) -> bool:
+        return bool(self.usuario and acao in self.usuario.get("permissoes", []))
+
+    def _http(self, metodo: str, caminho: str, timeout: float, token: str | None = None, **kw) -> requests.Response:
         try:
-            r = requests.request(metodo, f"{self.url}/api{caminho}", timeout=timeout,
-                                 headers={"x-api-secret": self.secret}, **kw)
+            return requests.request(metodo, f"{self.url}/api{caminho}", timeout=timeout,
+                                    headers={"Authorization": f"Bearer {token}"} if token else {}, **kw)
         except requests.ConnectionError:
-            raise RuntimeError(f"sem conexão com a API em {self.url} — ela está no ar? "
-                               f"O endereço/porta (API_URL) está certo?") from None
+            raise ErroApi(f"sem conexão com a API em {self.url} — ela está no ar? "
+                          f"O endereço/porta (API_URL) está certo?") from None
         except requests.Timeout:
-            raise RuntimeError(f"a API em {self.url} demorou mais de {int(timeout)}s para responder") from None
+            raise ErroApi(f"a API em {self.url} demorou mais de {int(timeout)}s para responder") from None
+
+    @staticmethod
+    def _corpo(r: requests.Response) -> dict:
         try:
-            corpo = r.json()
+            return r.json()
         except ValueError:
             r.raise_for_status()
-            raise RuntimeError(f"Resposta inesperada da API ({r.status_code})")
+            raise ErroApi(f"Resposta inesperada da API ({r.status_code})", status=r.status_code)
+
+    @staticmethod
+    def _erro(r: requests.Response, corpo: dict, classe=ErroApi) -> ErroApi:
+        erro = corpo.get("error") or corpo.get("detail") or f"HTTP {r.status_code}"
+        if isinstance(erro, list):   # validação do FastAPI
+            erro = "; ".join(f"{'.'.join(map(str, e.get('loc', [])))}: {e.get('msg')}" for e in erro)
+        return classe(str(erro), corpo.get("codigo"), r.status_code, corpo)
+
+    def _req(self, metodo: str, caminho: str, timeout: float = 30, **kw) -> dict:
+        token = self._access
+        if not token:
+            raise SessaoExpirada("Entre com o seu usuário para usar o app.", "nao_autenticado")
+        r = self._http(metodo, caminho, timeout, token, **kw)
+        corpo = self._corpo(r)
+        if r.status_code == 401 and corpo.get("codigo") == "token_expirado":
+            self._renovar(token)
+            r = self._http(metodo, caminho, timeout, self._access, **kw)
+            corpo = self._corpo(r)
+        if r.status_code == 401 or (r.status_code == 403 and corpo.get("codigo") in CODIGOS_SAIR):
+            self._access = self._refresh = None
+            raise self._erro(r, corpo, SessaoExpirada)
         if r.status_code >= 400:
-            erro = corpo.get("error") or corpo.get("detail") or f"HTTP {r.status_code}"
-            if isinstance(erro, list):   # validação do FastAPI
-                erro = "; ".join(f"{'.'.join(map(str, e.get('loc', [])))}: {e.get('msg')}" for e in erro)
-            raise RuntimeError(erro)
+            raise self._erro(r, corpo)
         return corpo
 
+    def _renovar(self, token_vencido: str):
+        with self._trava:
+            if self._access and self._access != token_vencido:
+                return                                # outra thread já renovou
+            if not self._refresh:
+                raise SessaoExpirada("Sua sessão expirou: entre de novo.", "sessao_expirada")
+            r = self._http("POST", "/auth/refresh", 15, json={"refresh_token": self._refresh})
+            corpo = self._corpo(r)
+            if r.status_code >= 400:
+                self._access = self._refresh = None
+                raise self._erro(r, corpo, SessaoExpirada)
+            self._access, self._refresh = corpo["access_token"], corpo["refresh_token"]
+
+    # ── Login central ──
+    def entrar(self, email: str, senha: str) -> dict:
+        r = self._http("POST", "/auth/login", 25, json={"email": email, "senha": senha})
+        corpo = self._corpo(r)
+        if r.status_code >= 400:
+            raise self._erro(r, corpo)
+        self._access, self._refresh, self.usuario = corpo["access_token"], corpo["refresh_token"], corpo["usuario"]
+        return self.usuario
+
+    def cadastrar(self, dados: dict) -> dict:
+        r = self._http("POST", "/auth/cadastro", 25, json=dados)
+        corpo = self._corpo(r)
+        if r.status_code >= 400:
+            raise self._erro(r, corpo)
+        return corpo
+
+    def sair(self):
+        token, self._access, self._refresh, self.usuario = self._access, None, None, None
+        if token:
+            try:
+                self._http("POST", "/auth/logout", 5, token)
+            except Exception:
+                pass
+
+    def atividade(self, eventos: list[dict], presenca: dict | None = None, timeout: float = 10) -> dict:
+        return self._req("POST", "/atividade", timeout=timeout, json={"events": eventos, "presence": presenca})
+
+    # ── Sessões e reservas ──
     def health(self) -> dict:
-        return self._req("GET", "/health", timeout=8)
+        r = self._http("GET", "/health", 8)
+        return self._corpo(r)
 
     def sessions(self) -> dict:
         return self._req("GET", "/sessions", timeout=15)
@@ -220,7 +303,7 @@ class Api:
         return self._req("POST", f"/reservas/{token}/concluir", json={}, timeout=15)
 
 
-api = Api(CONFIG["api_url"], CONFIG["api_secret"])
+api = Api(CONFIG["api_url"])
 
 
 # ── Chrome local ──────────────────────────────────────────────────────────────
@@ -513,48 +596,223 @@ def centralizar(janela, pai, largura: int, altura: int):
     janela.geometry(f"{largura}x{altura}+{x}+{y}")
 
 
+def habilitar(botao, pode: bool, cor=COR_PADRAO):
+    """Botão que depende do papel da pessoa no apusers: desabilitado (cinza) quando ela não pode."""
+    botao.configure(state="normal" if pode else "disabled", fg_color=cor if pode else COR_DESATIVADO)
+
+
 # ── Diálogos ──────────────────────────────────────────────────────────────────
 
 class DialogEntrar(ctk.CTkToplevel):
-    """Entrada do app: nome + SECRET_LOGIN. Pedido toda vez que o app abre."""
+    """Entrada do app: e-mail + senha do login central (apusers). Pedido toda vez que o app abre."""
 
-    def __init__(self, pai, nome_inicial: str = ""):
+    def __init__(self, pai, email_inicial: str = "", aviso: str = ""):
         super().__init__(pai)
         self.title("Entrar")
-        centralizar(self, pai, 380, 290)
+        centralizar(self, pai, 400, 340)
         self.resizable(False, False)
         self.transient(pai)
         self.resultado = None
+        self._pai = pai
         ctk.CTkLabel(self, text="Sessões da Receita Federal", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(18, 2))
-        ctk.CTkLabel(self, text="Informe seu nome e o secret para usar o app.", text_color="gray60").pack()
-        self._nome = ctk.CTkEntry(self, width=280, placeholder_text="Seu nome")
-        self._nome.pack(pady=(16, 6))
-        if nome_inicial:
-            self._nome.insert(0, nome_inicial)
-        self._secret = ctk.CTkEntry(self, width=280, placeholder_text="Secret", show="•")
-        self._secret.pack(pady=6)
-        self._erro = ctk.CTkLabel(self, text="", text_color=COR_INATIVA)
-        self._erro.pack()
-        ctk.CTkButton(self, text="Entrar", width=280, command=self._entrar).pack(pady=(4, 12))
-        for campo in (self._nome, self._secret):
+        ctk.CTkLabel(self, text="Entre com o seu usuário do login central do grupo.", text_color="gray60").pack()
+        self._email = ctk.CTkEntry(self, width=300, placeholder_text="E-mail")
+        self._email.pack(pady=(16, 6))
+        if email_inicial:
+            self._email.insert(0, email_inicial)
+        self._senha = ctk.CTkEntry(self, width=300, placeholder_text="Senha", show="•")
+        self._senha.pack(pady=6)
+        self._erro = ctk.CTkLabel(self, text=aviso, text_color=COR_INATIVA, wraplength=340, justify="center")
+        self._erro.pack(pady=(2, 0))
+        self._botao = ctk.CTkButton(self, text="Entrar", width=300, command=self._entrar)
+        self._botao.pack(pady=(6, 4))
+        ctk.CTkButton(self, text="Não tem conta? Criar conta", width=300, fg_color="transparent",
+                      text_color=(COR_LOGAR, "#7fb2e5"), hover_color=("gray85", "gray20"),
+                      command=self._criar_conta).pack(pady=(0, 10))
+        for campo in (self._email, self._senha):
             campo.bind("<Return>", lambda _e: self._entrar())
-        self.after(100, lambda: (self.grab_set(), (self._secret if nome_inicial else self._nome).focus_set()))
+        self.after(100, lambda: (self.grab_set(), (self._senha if email_inicial else self._email).focus_set()))
 
     def _entrar(self):
-        nome = " ".join(self._nome.get().split())
-        if not nome:
-            self._erro.configure(text="Digite seu nome.")
+        email, senha = self._email.get().strip().lower(), self._senha.get()
+        if not email or not senha:
+            self._erro.configure(text="Digite o e-mail e a senha.")
             return
-        if not login_configurado():
-            self._erro.configure(text="SECRET_LOGIN não configurado no .env do app.")
+        self._botao.configure(state="disabled", text="Entrando...")
+        self._erro.configure(text="")
+
+        def trabalho():
+            try:
+                resultado = api.entrar(email, senha), None
+            except Exception as e:
+                resultado = None, e
+            self.after(0, lambda: self._fim(*resultado))
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _fim(self, usuario, erro):
+        if not self.winfo_exists():
             return
-        if not secret_login_ok(self._secret.get()):
-            self._secret.delete(0, "end")
-            self._erro.configure(text="Secret incorreto.")
+        self._botao.configure(state="normal", text="Entrar")
+        if erro:
+            self._senha.delete(0, "end")
+            self._erro.configure(text=str(erro))
             return
-        self.resultado = nome
+        self.resultado = usuario
         self.grab_release()
         self.destroy()
+
+    def _criar_conta(self):
+        self.grab_release()
+        dialogo = DialogCadastro(self, self._email.get().strip())
+        self.wait_window(dialogo)
+        if self.winfo_exists():
+            self.grab_set()
+            if dialogo.enviado:
+                self._erro.configure(text="Cadastro enviado. Você entra quando o administrador aprovar.",
+                                     text_color=COR_ATIVA)
+
+
+class DialogCadastro(ctk.CTkToplevel):
+    """Criar conta pelo app: fica pendente no apusers e, aprovada, já vem com acesso ao aplogin."""
+
+    def __init__(self, pai, email: str = ""):
+        super().__init__(pai)
+        self.title("Criar conta")
+        centralizar(self, pai, 420, 470)
+        self.resizable(False, False)
+        self.transient(pai)
+        self.enviado = False
+        ctk.CTkLabel(self, text="Criar conta", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(16, 2))
+        ctk.CTkLabel(self, text="O administrador aprova antes do primeiro acesso.", text_color="gray60").pack()
+        self._campos = {}
+        for chave, rotulo, oculto in (("nome", "Nome completo", False), ("email", "E-mail", False),
+                                      ("area", "Área / setor (opcional)", False), ("cargo", "Cargo (opcional)", False),
+                                      ("senha", "Senha (mínimo 8)", True), ("confirmar", "Repita a senha", True),
+                                      ("justificativa", "Para que você precisa de acesso? (opcional)", False)):
+            campo = ctk.CTkEntry(self, width=330, placeholder_text=rotulo, show="•" if oculto else "")
+            campo.pack(pady=4)
+            self._campos[chave] = campo
+        if email:
+            self._campos["email"].insert(0, email)
+        self._erro = ctk.CTkLabel(self, text="", text_color=COR_INATIVA, wraplength=360)
+        self._erro.pack()
+        self._botao = ctk.CTkButton(self, text="Enviar cadastro", width=330, command=self._enviar)
+        self._botao.pack(pady=(4, 12))
+        self.after(100, lambda: (self.grab_set(), self._campos["nome"].focus_set()))
+
+    def _enviar(self):
+        d = {k: c.get().strip() for k, c in self._campos.items()}
+        if d["senha"] != d["confirmar"]:
+            return self._erro.configure(text="As senhas não conferem.")
+        if len(d["senha"]) < 8 or len(d["nome"]) < 2 or "@" not in d["email"]:
+            return self._erro.configure(text="Preencha nome, e-mail e uma senha de pelo menos 8 caracteres.")
+        corpo = {"nome": d["nome"], "email": d["email"].lower(), "senha": d["senha"], "area": d["area"] or None,
+                 "cargo": d["cargo"] or None, "justificativa": d["justificativa"] or None}
+        self._botao.configure(state="disabled", text="Enviando...")
+
+        def trabalho():
+            try:
+                resultado = api.cadastrar(corpo), None
+            except Exception as e:
+                resultado = None, e
+            self.after(0, lambda: self._fim(*resultado))
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _fim(self, _res, erro):
+        if not self.winfo_exists():
+            return
+        if erro:
+            self._botao.configure(state="normal", text="Enviar cadastro")
+            return self._erro.configure(text=str(erro))
+        self.enviado = True
+        self.grab_release()
+        self.destroy()
+
+
+# ── Atividade: tempo de tela, ocioso e presença ───────────────────────────────
+
+class Atividade:
+    """Tempo de tela por usuário (cada página do app é uma "tela" do módulo), ocioso e "o que está fazendo".
+    O app decide os nomes e manda no formato do apusers para a API do aplogin, que repassa.
+    As AÇÕES (verificar, logar, usar...) a própria API registra; aqui é só o que só o app sabe."""
+
+    def __init__(self, app):
+        self.app = app
+        self.tela = None
+        self.inicio = None
+        self.fila: list[dict] = []
+        self.ultimo_input = time.time()
+        self.ocioso = False
+        self.fazendo = None
+        self._trava = threading.Lock()
+
+    def houve_input(self, _evento=None):
+        self.ultimo_input = time.time()
+        if self.ocioso and api.logado:
+            self.ocioso = False
+            self.abrir(self.app._aba)
+            self.enviar("ativo")
+
+    def abrir(self, tela: str):
+        self.fechar()
+        if not api.logado or self.ocioso:
+            return
+        self.tela, self.inicio = tela, datetime.now(timezone.utc)
+
+    def fechar(self, fim: datetime | None = None):
+        if not self.inicio:
+            return
+        fim = fim or datetime.now(timezone.utc)
+        ms = int((fim - self.inicio).total_seconds() * 1000)
+        if ms >= 1000:
+            with self._trava:
+                self.fila.append({"type": "tela", "name": self.tela, "started_at": self.inicio.isoformat(),
+                                  "ended_at": fim.isoformat(), "duration_ms": ms,
+                                  "metadata": {"modulo": MODULO, "app": "desktop", "maquina": platform.node()}})
+        self.inicio = None
+
+    def definir(self, fazendo: str | None):
+        """O que a pessoa está fazendo agora (vai na presença): 'Logando 8. Audit · sessão 3'..."""
+        self.fazendo = fazendo
+        self.enviar("ativo")
+
+    def tick(self):
+        """A cada minuto: marca ocioso, corta telas longas e manda presença + tempo de tela."""
+        try:
+            if api.logado:
+                agora = time.time()
+                if not self.ocioso and agora - self.ultimo_input > OCIOSO_S:
+                    self.fechar(datetime.fromtimestamp(self.ultimo_input, timezone.utc))
+                    self.ocioso = True
+                elif self.inicio and (datetime.now(timezone.utc) - self.inicio).total_seconds() > CORTE_TELA_S:
+                    self.fechar()
+                    self.abrir(self.app._aba)
+                self.enviar("ocioso" if self.ocioso else "ativo")
+        finally:
+            self.app.after(ATIVIDADE_MS, self.tick)
+
+    def enviar(self, status: str | None = None, sincrono: bool = False):
+        if not api.logado:
+            return
+        with self._trava:
+            eventos, self.fila = self.fila[:500], self.fila[500:]
+        presenca = {"screen": self.tela or self.app._aba, "activity": self.fazendo, "status": status} if status else None
+        if not eventos and not presenca:
+            return
+
+        def mandar():
+            try:
+                api.atividade(eventos, presenca, timeout=5 if sincrono else 10)
+            except SessaoExpirada:
+                pass
+            except Exception:
+                with self._trava:                     # API fora: guarda para a próxima (sem crescer sem limite)
+                    self.fila[:0] = eventos
+                    del self.fila[2000:]
+        if sincrono:
+            mandar()
+        else:
+            threading.Thread(target=mandar, daemon=True).start()
 
 
 # ── Cartão de uma sessão ──────────────────────────────────────────────────────
@@ -617,18 +875,22 @@ class CartaoSessao(ctk.CTkFrame):
                 info += f"\n{s['motivo'][:70]}"
         self._info.configure(text=info, text_color=COR_INATIVA if st == "inactive" else "gray55")
 
+        # Botões: o estado da sessão E o papel da pessoa no apusers (api.pode)
         ocupada = st == "busy"
-        self._b_logar.configure(state="disabled" if ocupada else "normal",
-                                fg_color=COR_DESATIVADO if ocupada else (COR_LOGAR if pendente(s) else "gray40"))
-        pode_verificar = st in ("active", "inactive")
+        pode_logar = not ocupada and api.pode("logar")
+        self._b_logar.configure(state="normal" if pode_logar else "disabled",
+                                fg_color=(COR_LOGAR if pendente(s) else "gray40") if pode_logar else COR_DESATIVADO)
+        pode_verificar = st in ("active", "inactive") and api.pode("verificar")
         self._b_verificar.configure(state="normal" if pode_verificar else "disabled",
                                     fg_color=COR_PADRAO if pode_verificar else COR_DESATIVADO)
         if minha:
             self._b_usar.configure(text="Devolver", state="normal", fg_color=COR_AVISO, hover_color="#a8650a")
         elif ocupada:
-            self._b_usar.configure(text="Liberar", state="normal", fg_color=COR_INATIVA, hover_color="#922b21")
+            pode = api.pode("liberar")
+            self._b_usar.configure(text="Liberar", state="normal" if pode else "disabled",
+                                   fg_color=COR_INATIVA if pode else COR_DESATIVADO, hover_color="#922b21")
         else:
-            livre = bool(s.get("livre"))
+            livre = bool(s.get("livre")) and api.pode("usar")
             self._b_usar.configure(text="Usar", state="normal" if livre else "disabled",
                                    fg_color=COR_ATIVA if livre else COR_DESATIVADO, hover_color="#24804a")
 
@@ -646,10 +908,12 @@ class BlocoCertificado(ctk.CTkFrame):
         ctk.CTkLabel(topo, text=f"{cert['id']}. {cert['nome']}", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
         ctk.CTkLabel(topo, text=f"  {cert['razao_social']} · {cert['cnpj']}", text_color="gray60",
                      font=ctk.CTkFont(size=11)).pack(side="left")
-        ctk.CTkButton(topo, text="Verificar certificado", width=140, height=26,
-                      command=lambda: app.verificar_certificado(cert)).pack(side="right")
-        ctk.CTkButton(topo, text="Logar pendentes", width=120, height=26, fg_color=COR_LOGAR,
-                      command=lambda: app.logar_pendentes(cert)).pack(side="right", padx=6)
+        self._b_verificar = ctk.CTkButton(topo, text="Verificar certificado", width=140, height=26,
+                                          command=lambda: app.verificar_certificado(cert))
+        self._b_verificar.pack(side="right")
+        self._b_logar = ctk.CTkButton(topo, text="Logar pendentes", width=120, height=26, fg_color=COR_LOGAR,
+                                      command=lambda: app.logar_pendentes(cert))
+        self._b_logar.pack(side="right", padx=6)
         self._contagem = ctk.CTkLabel(topo, text="", font=ctk.CTkFont(size=12))
         self._contagem.pack(side="right", padx=10)
         grade = ctk.CTkFrame(self, fg_color="transparent")
@@ -667,6 +931,8 @@ class BlocoCertificado(ctk.CTkFrame):
         cor = COR_INATIVA if k["livres"] + k["ocupadas"] + k.get("verificando", 0) == 0 else (
             COR_AVISO if k["inativas"] + k["sem_login"] else COR_ATIVA)
         self._contagem.configure(text=texto_contagem(k), text_color=cor)
+        habilitar(self._b_verificar, api.pode("verificar"))
+        habilitar(self._b_logar, api.pode("logar"), COR_LOGAR)
         for s in bloco["sessoes"]:
             if s["sessao"] in self.cartoes:
                 self.cartoes[s["sessao"]].atualizar(s)
@@ -691,20 +957,25 @@ class App(ctk.CTk):
         self._estrutura  = None
         self._minhas     = {}            # (cert, n) → {"token", "chrome"}: "Usar sessão" deste app
         self._carregando = False
-        self._usuario    = None          # nome de quem entrou (None = app bloqueado)
+        self._usuario    = None          # quem entrou: {id, email, nome, papel, permissoes} (None = app bloqueado)
         self._aba        = ABA_SESSOES
+        self._perdendo   = False         # já avisando que a sessão caiu (não abre dois diálogos)
+        self.atividade   = Atividade(self)
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        # ── Topo: saudação + Secret ──
+        # ── Topo: saudação + quem entrou + Entrar/Sair ──
         topo = ctk.CTkFrame(self, height=58, corner_radius=0)
         topo.grid(row=0, column=0, columnspan=2, sticky="ew")
-        self._saudacao = ctk.CTkLabel(topo, text="🔒 Entre com o secret para usar o app",
+        self._saudacao = ctk.CTkLabel(topo, text="🔒 Entre com o seu usuário para usar o app",
                                       font=ctk.CTkFont(size=18, weight="bold"))
         self._saudacao.pack(side="left", padx=20, pady=12)
-        ctk.CTkButton(topo, text="🔑 Secret", width=110, fg_color="gray40", hover_color="gray30",
-                      command=self.entrar).pack(side="right", padx=16)
+        self._b_sair = ctk.CTkButton(topo, text="Entrar", width=110, fg_color="gray40", hover_color="gray30",
+                                     command=self._entrar_ou_sair)
+        self._b_sair.pack(side="right", padx=16)
+        self._papel = ctk.CTkLabel(topo, text="", text_color="gray55")
+        self._papel.pack(side="right", padx=4)
 
         # ── Painel lateral ──
         lateral = ctk.CTkFrame(self, width=210, corner_radius=0)
@@ -738,14 +1009,14 @@ class App(ctk.CTk):
             montar(pagina)
             self._paginas[nome] = pagina
 
-        # Cobertura do app bloqueado (sem secret): navega pelas páginas, mas não vê nada
+        # Cobertura do app bloqueado (ninguém entrou): navega pelas páginas, mas não vê nada
         self._bloqueio = ctk.CTkFrame(conteudo, corner_radius=12)
         self._bloqueio.grid(row=0, column=0, sticky="nsew")
         caixa = ctk.CTkFrame(self._bloqueio, fg_color="transparent")
         caixa.place(relx=0.5, rely=0.45, anchor="center")
         ctk.CTkLabel(caixa, text="🔒", font=ctk.CTkFont(size=48)).pack()
         ctk.CTkLabel(caixa, text="Conteúdo bloqueado", font=ctk.CTkFont(size=20, weight="bold")).pack(pady=(4, 2))
-        ctk.CTkLabel(caixa, text="Clique em 'Secret', no canto superior direito, e entre com seu nome e o secret.",
+        ctk.CTkLabel(caixa, text="Entre com o seu e-mail e senha do login central do grupo.",
                      text_color="gray60").pack()
         ctk.CTkButton(caixa, text="Entrar", width=160, command=self.entrar).pack(pady=14)
 
@@ -753,37 +1024,111 @@ class App(ctk.CTk):
         self._status.grid(row=2, column=0, columnspan=2, sticky="ew", padx=18, pady=(4, 8))
 
         self.protocol("WM_DELETE_WINDOW", self.ao_fechar)
+        # Atividade: qualquer tecla/mouse no app conta como "ativo"; minimizado conta como ocioso
+        for evento in ("<Any-KeyPress>", "<Motion>", "<Button>", "<MouseWheel>"):
+            self.bind_all(evento, self.atividade.houve_input, add="+")
+        self.bind("<Unmap>", lambda e: e.widget is self and (self.atividade.fechar(), self.atividade.enviar("ocioso")))
+        self.bind("<Map>", lambda e: e.widget is self and api.logado and (self.atividade.houve_input(),
+                                                                          self.atividade.abrir(self._aba)))
         self.mostrar(ABA_SESSOES)
         self.after(INTERVALO_MS, self._tick)
         self.after(RENOVAR_USO_S * 1000, self._renovar_minhas)
+        self.after(ATIVIDADE_MS, self.atividade.tick)
         self.after(400, self.entrar)
 
-    # ── Entrada (secret de login) ────────────────────────────────────────────
+    # ── Entrada (login central) ──────────────────────────────────────────────
 
     @property
     def bloqueado(self) -> bool:
         return self._usuario is None
 
-    def entrar(self):
-        """Pede nome + secret. Com o app liberado, serve para trocar de usuário."""
-        anterior = self._usuario
-        dialogo = DialogEntrar(self, self._usuario or CONFIG.get("ultimo_usuario", ""))
+    def pode(self, acao: str, avisar: bool = True) -> bool:
+        """Confere a permissão antes de uma ação (a API confere de novo; aqui é só para avisar cedo)."""
+        if api.pode(acao):
+            return True
+        if avisar:
+            self.status(f"Seu papel ({(self._usuario or {}).get('papel', '—')}) não permite isso. "
+                        f"Peça ao administrador do apusers.")
+        return False
+
+    def _entrar_ou_sair(self):
+        return self.sair() if not self.bloqueado else self.entrar()
+
+    def entrar(self, aviso: str = ""):
+        """Pede e-mail + senha do login central. O token fica só na memória: ao abrir o app, pede de novo."""
+        if not self.bloqueado:
+            return
+        dialogo = DialogEntrar(self, CONFIG.get("ultimo_email", ""), aviso)
         self.wait_window(dialogo)
+        try:
+            if not self.winfo_exists():
+                return
+        except TclError:                              # o app foi fechado com a entrada aberta
+            return
         if not dialogo.resultado:
-            if anterior is None:
-                self.status("App bloqueado: clique em 'Secret' e entre com seu nome e o secret.")
+            self.status("App bloqueado: clique em 'Entrar' e use o seu e-mail e senha do login central.")
             return
         self._usuario = dialogo.resultado
-        api.cliente = f"{self._usuario} (app, {platform.node()})"
+        CONFIG["ultimo_email"] = self._usuario["email"]
         try:
-            salvar_env_local("ULTIMO_USUARIO", self._usuario)
+            salvar_env_local("ULTIMO_EMAIL", self._usuario["email"])
         except OSError:
             pass
-        self._saudacao.configure(text=saudacao(self._usuario))
+        self._saudacao.configure(text=saudacao(self._usuario["nome"].split(" ")[0]))
+        self._papel.configure(text=f"{self._usuario['email']} · {self._usuario['papel']}")
+        self._b_sair.configure(text="Sair")
         self._bloqueio.grid_remove()
+        self._aplicar_permissoes()
         self.mostrar(self._aba)
-        if anterior is None:
-            self._conferir_api()
+        self.atividade.houve_input()
+        self.atividade.abrir(self._aba)
+        self.atividade.enviar("ativo")
+        self._conferir_api()
+
+    def _aplicar_permissoes(self):
+        habilitar(self._b_logar_pendentes, api.pode("logar"), COR_LOGAR)
+        habilitar(self._b_verificar_todas, api.pode("verificar"))
+        habilitar(self._b_liberar_sel, api.pode("liberar"), COR_INATIVA)
+        if self._dados:
+            self._exibir(self._dados, silencioso=True)
+
+    def _bloquear(self):
+        self.atividade.fechar()
+        self._usuario = None
+        self._saudacao.configure(text="🔒 Entre com o seu usuário para usar o app")
+        self._papel.configure(text="")
+        self._b_sair.configure(text="Entrar")
+        self._bloqueio.grid()
+        self._bloqueio.tkraise()
+
+    def sair(self):
+        """Botão 'Sair': devolve as sessões do 'Usar sessão', encerra a sessão no apusers e bloqueia."""
+        texto = "Sair do app?"
+        if self._minhas:
+            texto += f"\n\nVocê está usando {len(self._minhas)} sessão(ões): elas serão devolvidas."
+        if self._login:
+            texto += "\n\nO login em andamento será cancelado."
+        if not messagebox.askyesno("Sair", texto):
+            return
+        if self._login:
+            self._fim_login("Login cancelado (saiu do app).", avisar=False)
+        self._devolver_todas()
+        self.atividade.fechar()
+        self.atividade.enviar("saiu", sincrono=True)
+        threading.Thread(target=api.sair, daemon=True).start()
+        self._bloquear()
+        self.status("Você saiu. Clique em 'Entrar' para usar o app de novo.")
+        self.after(200, self.entrar)
+
+    def _sessao_perdida(self, mensagem: str):
+        """O login venceu ou o acesso foi tirado no apusers: bloqueia e pede para entrar de novo.
+        As sessões do 'Usar sessão' continuam reservadas: depois de entrar, o app volta a renová-las."""
+        if self.bloqueado or self._perdendo:
+            return
+        self._perdendo = True
+        self._bloquear()
+        self.status(f"Sua sessão no app terminou: {mensagem}")
+        self.after(100, lambda: (setattr(self, "_perdendo", False), self.entrar(aviso=mensagem)))
 
     def _conferir_api(self):
         """Avisa se a API da VM está desatualizada (sem várias sessões / reservas)."""
@@ -792,6 +1137,9 @@ class App(ctk.CTk):
                 self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n✗ fora do ar", text_color=COR_INATIVA)
                 return
             faltando = RECURSOS_NECESSARIOS - set(res.get("recursos") or [])
+            if not faltando and not (res.get("login_central") or {}).get("configurado"):
+                self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ login central desligado", text_color=COR_AVISO)
+                return
             if faltando:
                 self._api_info.configure(text=f"API\n{CONFIG['api_url']}\n⚠ desatualizada", text_color=COR_AVISO)
                 messagebox.showwarning("API desatualizada", (
@@ -807,6 +1155,9 @@ class App(ctk.CTk):
     # ── Navegação ─────────────────────────────────────────────────────────────
 
     def mostrar(self, nome: str):
+        if nome != self._aba and not self.bloqueado:
+            self.atividade.abrir(nome)
+            self.atividade.enviar("ativo")
         self._aba = nome
         self._paginas[nome].tkraise()
         for n, b in self._nav.items():
@@ -831,9 +1182,11 @@ class App(ctk.CTk):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(barra, text="Sessões", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
-        ctk.CTkButton(barra, text="Logar pendentes", width=130, fg_color=COR_LOGAR,
-                      command=lambda: self.logar_pendentes(None)).pack(side="left")
-        ctk.CTkButton(barra, text="Verificar todas", width=120, command=self.verificar_todas).pack(side="left", padx=6)
+        self._b_logar_pendentes = ctk.CTkButton(barra, text="Logar pendentes", width=130, fg_color=COR_LOGAR,
+                                                command=lambda: self.logar_pendentes(None))
+        self._b_logar_pendentes.pack(side="left")
+        self._b_verificar_todas = ctk.CTkButton(barra, text="Verificar todas", width=120, command=self.verificar_todas)
+        self._b_verificar_todas.pack(side="left", padx=6)
         ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="left")
         self._totais = ctk.CTkLabel(barra, text="", text_color="gray60")
         self._totais.pack(side="left", padx=16)
@@ -859,8 +1212,9 @@ class App(ctk.CTk):
         ctk.CTkLabel(barra, text="Reservas", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
         self._reservas_info = ctk.CTkLabel(barra, text="—", font=ctk.CTkFont(weight="bold"))
         self._reservas_info.pack(side="left")
-        ctk.CTkButton(barra, text="Liberar selecionada", width=150, fg_color=COR_INATIVA, hover_color="#922b21",
-                      command=self.liberar_selecionada).pack(side="right")
+        self._b_liberar_sel = ctk.CTkButton(barra, text="Liberar selecionada", width=150, fg_color=COR_INATIVA,
+                                            hover_color="#922b21", command=self.liberar_selecionada)
+        self._b_liberar_sel.pack(side="right")
         ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right", padx=6)
         ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text_color="gray60", text=(
             "Sessões em uso pelas automações (e pelo 'Usar sessão'). Quando a automação conclui, a sessão volta a "
@@ -919,7 +1273,12 @@ class App(ctk.CTk):
                 res, err = trabalho(), None
             except Exception as e:
                 res, err = None, e
-            self.after(0, lambda: ao_terminar(res, err))
+
+            def fim():
+                ao_terminar(res, err)
+                if isinstance(err, SessaoExpirada):
+                    self._sessao_perdida(str(err))
+            self.after(0, fim)
         threading.Thread(target=rodar, daemon=True).start()
 
     def _ocupar(self) -> bool:
@@ -960,11 +1319,8 @@ class App(ctk.CTk):
 
     def _exibir(self, dados, erro=None, silencioso: bool = False):
         if erro:
-            msg = f"Erro ao falar com a API: {erro}"
-            if "secret" in str(erro).lower():
-                msg = (f"A API recusou o API_SECRET ({erro}). Confira o API_SECRET no .env do app "
-                       f"(é o mesmo do .env da API, diferente do secret de entrada).")
-            self.status(msg)
+            if not isinstance(erro, SessaoExpirada):
+                self.status(f"Erro ao falar com a API: {erro}")
             return
         self._dados = dados
         estrutura = [(b["certificado"]["id"], len(b["sessoes"])) for b in dados["certificados"]]
@@ -1013,12 +1369,14 @@ class App(ctk.CTk):
     # ── Verificar ─────────────────────────────────────────────────────────────
 
     def verificar(self, cert: dict, n: int):
-        if not self._ocupar():
+        if not self.pode("verificar") or not self._ocupar():
             return
         self.status(f"A API está abrindo a página com a sessão {n} de '{cert['nome']}'...")
+        self.atividade.definir(f"Verificando {cert['id']}. {cert['nome']} · sessão {n}")
 
         def fim(res, erro):
             self._ocupado = False
+            self.atividade.definir(None)
             if erro:
                 self.status(f"Erro ao verificar a sessão {n} de '{cert['nome']}': {erro}")
             else:
@@ -1027,24 +1385,28 @@ class App(ctk.CTk):
         self.em_thread(lambda: api.verificar(cert["id"], n), fim)
 
     def verificar_certificado(self, cert: dict):
-        if not self._ocupar():
+        if not self.pode("verificar") or not self._ocupar():
             return
         self.status(f"A API está verificando as sessões de '{cert['nome']}'...")
+        self.atividade.definir(f"Verificando o certificado {cert['id']}. {cert['nome']}")
 
         def fim(res, erro):
             self._ocupado = False
+            self.atividade.definir(None)
             self.status(f"Erro ao verificar '{cert['nome']}': {erro}" if erro
                         else f"'{cert['nome']}': {texto_contagem(res['contagem'])}")
             self.carregar(silencioso=True)
         self.em_thread(lambda: api.verificar_certificado(cert["id"]), fim)
 
     def verificar_todas(self):
-        if not self._ocupar():
+        if not self.pode("verificar") or not self._ocupar():
             return
         self.status("A API está verificando todas as sessões (pode levar alguns minutos)...")
+        self.atividade.definir("Verificando todas as sessões")
 
         def fim(res, erro):
             self._ocupado = False
+            self.atividade.definir(None)
             self._exibir(res, erro, silencioso=True)
             if not erro:
                 self.status(f"Verificação concluída: {texto_contagem(res['totais'])}")
@@ -1065,6 +1427,8 @@ class App(ctk.CTk):
     def logar_pendentes(self, cert: dict | None):
         """Loga em sequência as sessões inativas ou sem login: todas do certificado 1 (sessão 1, 2...),
         depois todas do certificado 2, e assim por diante. cert = só as daquele certificado."""
+        if not self.pode("logar"):
+            return
         if self._ocupado:
             return self.status("Aguarde a operação atual terminar (ou cancele o login em andamento).")
         if not self._dados:
@@ -1090,8 +1454,9 @@ class App(ctk.CTk):
         self.logar(*fila[0], em_sequencia=True)
 
     def logar(self, cert: dict, n: int, em_sequencia: bool = False):
-        if not self._ocupar():
+        if not self.pode("logar") or not self._ocupar():
             return
+        self.atividade.definir(f"Logando {cert['id']}. {cert['nome']} · sessão {n}")
         if not em_sequencia:
             self._fila, self._logados = [], set()
         login = self._login = ChromeLogin(cert["id"], n)
@@ -1203,6 +1568,7 @@ class App(ctk.CTk):
     def _fim_login(self, mensagem: str, sucesso: bool = False, avisar: bool = True):
         login, self._login = self._login, None
         self._login_alvo, self._capturando = None, False
+        self.atividade.definir(None)
         if login:
             threading.Thread(target=login.fechar, daemon=True).start()
         self._ocupado = False
@@ -1256,6 +1622,8 @@ class App(ctk.CTk):
     def usar_sessao(self, cert: dict, n: int):
         """Reserva a sessão na API (fica ocupada por você) e abre um Chrome já logado com ela.
         Quando o Chrome é fechado, o app devolve a sessão."""
+        if not self.pode("usar"):
+            return
         self.status(f"Reservando a sessão {n} de '{cert['nome']}' e abrindo o Chrome...")
 
         def trabalho():
@@ -1281,6 +1649,7 @@ class App(ctk.CTk):
                        f"Ela pode ter expirado — use 'Verificar' ou faça o login de novo.")
                 self.status(msg)
                 return messagebox.showwarning("Usar sessão", msg)
+            self.atividade.definir(f"Usando {cert['id']}. {cert['nome']} · sessão {n}")
             self.status(f"✓ Chrome aberto com a sessão {n} de '{cert['nome']}' (reservada para você). "
                         f"Ao fechar o Chrome, a sessão é devolvida." + (f" ({chrome.aviso})" if chrome.aviso else ""))
             threading.Thread(target=self._vigiar_uso, args=(cert["id"], n, chrome), daemon=True).start()
@@ -1306,6 +1675,8 @@ class App(ctk.CTk):
                 api.concluir(minha["token"])
             except Exception:
                 pass
+            if not self._minhas:
+                self.after(0, lambda: self.atividade.definir(None))
 
     def devolver(self, cert_id: int, n: int):
         """Botão 'Devolver': fecha o Chrome do 'Usar sessão' e devolve a sessão."""
@@ -1326,6 +1697,8 @@ class App(ctk.CTk):
             for chave, minha in list(self._minhas.items()):
                 try:
                     api.renovar(minha["token"], DURACAO_USO_S)
+                except SessaoExpirada:
+                    pass                               # o login venceu: renova de novo depois de entrar
                 except Exception:
                     self._minhas.pop(chave, None)      # perdeu a reserva (liberada ou vencida)
         threading.Thread(target=trabalho, daemon=True).start()
@@ -1334,6 +1707,8 @@ class App(ctk.CTk):
     # ── Liberar (reserva de outra automação) ──────────────────────────────────
 
     def liberar(self, cert: dict, n: int, cliente: str | None):
+        if not self.pode("liberar"):
+            return
         if not messagebox.askyesno(
                 "Liberar sessão",
                 f"Liberar a sessão {n} de '{cert['nome']}'?\n\nEla está com '{cliente}'. A automação perde a "
@@ -1359,20 +1734,27 @@ class App(ctk.CTk):
 
     # ── Fechar ────────────────────────────────────────────────────────────────
 
+    def _devolver_todas(self):
+        for (cert_id, n), minha in list(self._minhas.items()):
+            try:
+                minha["chrome"].fechar()
+            except Exception:
+                pass
+            self._devolver_agora(cert_id, n)
+
     def ao_fechar(self):
-        """Devolve as sessões do 'Usar sessão' antes de fechar o app."""
+        """Devolve as sessões do 'Usar sessão', manda o tempo de tela e encerra a sessão antes de fechar."""
         if self._minhas:
             if not messagebox.askyesno("Fechar", f"Você está usando {len(self._minhas)} sessão(ões). "
                                                  f"Fechar o app devolve todas. Continuar?"):
                 return
-            for (cert_id, n), minha in list(self._minhas.items()):
-                try:
-                    minha["chrome"].fechar()
-                except Exception:
-                    pass
-                self._devolver_agora(cert_id, n)
+            self._devolver_todas()
         if self._login:
             self._login.fechar()
+        if api.logado:
+            self.atividade.fechar()
+            self.atividade.enviar("saiu", sincrono=True)
+            api.sair()
         self.destroy()
 
 

@@ -115,3 +115,11 @@ tbody tr.sel { background: var(--sel); }
   main { padding: 10px 16px; overflow: auto; }
   .slots { grid-template-columns: 1fr 1fr; }
 }
+
+/* Login central */
+.rodape-entrada { text-align: center; margin: 4px 0 0; font-size: 13px; }
+.caixa-entrada textarea { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid #c7ccd4; resize: vertical; }
+.ok { color: #1e8449; font-size: 14px; }
+.papel { margin-left: auto; margin-right: 10px; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; color: #5d6d7e; }
+.papel:empty { display: none; }
+button[disabled][title] { cursor: not-allowed; }

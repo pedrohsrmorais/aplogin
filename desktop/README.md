@@ -11,16 +11,14 @@
 
 Precisa de Python 3.10+ no PATH, só na máquina que gera o `.exe`.
 
-1. Crie `desktop\.env` a partir do `.env.example`:
+1. (Opcional) Crie `desktop\.env` a partir do `.env.example`, só com o endereço da API:
 
    ```
    API_URL=http://192.168.1.100:3068
-   API_SECRET=<o mesmo API_SECRET do .env da API>
-   SECRET_LOGIN=<senha de entrada do app>
    ```
 
-   O `SECRET_LOGIN` é a senha que o usuário digita para entrar no app. É diferente do `API_SECRET`
-   e vai para dentro do `.exe` só como hash.
+   Sem o arquivo, vale esse mesmo endereço. **Nenhum segredo vai no `.exe`**: cada pessoa entra com o e-mail e a
+   senha do login central do grupo (apusers). `API_SECRET` e `SECRET_LOGIN` de versões anteriores são ignorados.
 
 2. Dentro da pasta `desktop\`, rode o build (ou dê dois cliques no arquivo):
 
@@ -31,7 +29,7 @@ Precisa de Python 3.10+ no PATH, só na máquina que gera o `.exe`.
 3. O executável fica em `desktop\entrega\receita_app.exe`. As máquinas do time precisam só dele e do
    **Google Chrome**. Não precisam de Python.
 
-Os valores do `desktop\.env` vão **para dentro do `.exe`**. Sem `SECRET_LOGIN` e `API_SECRET`, o app fica bloqueado.
+Só o `API_URL` vai para dentro do `.exe`. Quem copiar o `.exe` não consegue nada sem um usuário com acesso no apusers.
 
 ## Trocar a API sem gerar o `.exe` de novo
 
@@ -40,9 +38,9 @@ O app procura a configuração nesta ordem (a última que existir vale):
 1. Padrão: `API_URL=http://192.168.1.100:3068`
 2. O que foi embutido no build (`desktop\.env`)
 3. Um arquivo `.env` **na mesma pasta do `.exe`**
-4. Variáveis de ambiente `API_URL` / `API_SECRET`
+4. Variável de ambiente `API_URL`
 
-As chaves podem ser escritas em minúsculas (`secret_login=...` também vale).
+As chaves podem ser escritas em minúsculas (`api_url=...` também vale).
 
 ## Rodar sem gerar o `.exe` (desenvolvimento)
 
@@ -56,11 +54,22 @@ python desktop/receita_app.py
 
 ## Uso
 
-### Entrada
-Toda vez que o app abre, ele pede **nome** e **secret** (`SECRET_LOGIN`).
-- Até o secret certo ser digitado, as páginas ficam cobertas e o app não chama a API.
-- Depois de entrar, o topo mostra **"Bom dia, Fulano!"** (ou boa tarde / boa noite).
-- O botão **Secret**, no canto, troca de usuário.
+### Entrada (login central)
+Toda vez que o app abre, ele pede o **e-mail** e a **senha** do login central do grupo (apusers). O e-mail fica lembrado.
+- Até entrar, as páginas ficam cobertas e o app não chama a API.
+- **Sem acesso** ao serviço: aparece "Acesso restrito… o pedido foi enviado ao administrador", e o admin aprova nas
+  **Pendências** do apusers. **Criar conta**, na própria entrada, manda um cadastro que também fica pendente.
+- Depois de entrar, o topo mostra **"Bom dia, Fulano!"**, o e-mail e o **papel** (visualizador, operador ou gestor).
+  Botões que o papel não permite ficam desabilitados (ver `api/README.md`).
+- O token vale 15 min e é **renovado sozinho** enquanto o app está aberto. Se o admin tirar o acesso ou desativar a
+  pessoa, o app avisa e volta para a entrada.
+- **Sair**, no canto, devolve as sessões do "Usar sessão" e encerra a sessão. Fechar o app também.
+
+### Tempo de tela e presença
+O app conta o tempo em cada página (*Sessões*, *Reservas*) e manda para a API, que repassa ao apusers. Manda também,
+a cada minuto, a presença: a página aberta e o que está fazendo, como "Logando 8. Audit · sessão 3" ou "Usando…".
+- **Ocioso:** 5 min sem tecla/mouse no app, ou app minimizado. O tempo de tela para de contar.
+- As **ações** (logar, verificar, usar, liberar…) a própria API registra; o app não precisa mandar.
 - No painel lateral, embaixo, aparecem a versão da API e quantas sessões cada certificado tem. Se a API estiver
   desatualizada, o app avisa o que rodar na VM.
 

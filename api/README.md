@@ -89,6 +89,9 @@ PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na ab
 | Expirada / Cancelada | **Só atualiza** a linha que já existe (mesma chave CNPJ + certificado + validade). Nunca insere. Duas na mesma chave: vale a de data mais recente |
 | Ativa | **Uma linha por CNPJ + certificado**: validade = a mais longa entre as Ativas, serviços = todos os serviços de todas as Ativas (sem repetir; "todos os serviços" em qualquer uma = todos), data = a mais recente, nome = o da Ativa de validade mais longa. As outras Ativas não são gravadas (linhas que já existem ficam como estão). Se alguma Ativa do CNPJ tiver leitura incompleta, o CNPJ não é gravado nesta execução |
 
+- **"Apenas insert em CNPJs novos"** (Painel, desligado por padrão): antes de gravar, o aplogin confere se o CNPJ já
+  tem **alguma** linha no banco neste certificado (qualquer validade). Se tiver, não faz nada com ele; só grava CNPJs
+  que ainda não existem. Vale para a execução (simulação e produção); o "Gravar selecionados" à mão não é afetado.
 - **Serviços do PDF (Ativa):** cada serviço vem como "Nome Cód.00000". O aplogin lê essa lista como está no PDF,
   com os nomes do portal e inclusive os que não estão na lista-mestre (ex.: PGDAS-D). Sem a lista, usa a lista-mestre.
   `servicos_faltantes` = lista-mestre menos os serviços encontrados.

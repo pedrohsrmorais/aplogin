@@ -33,6 +33,8 @@ PADRAO = {
     "certificados":       [],                # vazio = todos
     "fases":              FASES,
     "proteger_servicos":  True,              # extração incompleta não apaga serviços já gravados
+    "apenas_novos":       False,             # "Apenas insert em CNPJs novos": CNPJ que já existe no banco
+                                             # (mesmo certificado) não é tocado
     "origem":             os.getenv("RPA_PROC_ORIGEM", "APLOGIN"),   # coluna origem do banco
 }
 
@@ -248,7 +250,8 @@ def resumo_rotina() -> dict:
         "validar_em_analise": cfg["validar_em_analise"] and cfg["modo"] == "producao",
         "fases": cfg["fases"],
         "certificados": "todos" if not escolhidos else [c["nome"] for c in _certificados_da_rotina()],
-        "proteger_servicos": cfg["proteger_servicos"], "origem": cfg["origem"],
+        "proteger_servicos": cfg["proteger_servicos"], "apenas_novos": cfg.get("apenas_novos", False),
+        "origem": cfg["origem"],
         "proxima_execucao": proxima_execucao(),
     }
 

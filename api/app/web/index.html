@@ -128,6 +128,8 @@
             <h4>Certificados <span class="fraco">(nenhum marcado = todos)</span></h4><div id="cfg-certs" class="grade"></div>
             <label><input type="checkbox" id="cfg-proteger"> Proteger serviços já gravados</label>
             <p class="fraco">Se a leitura de agora vier incompleta (ex.: PDF sem texto), não apaga os serviços que já estão no banco.</p>
+            <label><input type="checkbox" id="cfg-apenas-novos"> Apenas insert em CNPJs novos</label>
+            <p class="fraco">Se o CNPJ já tem alguma linha no banco (neste certificado), não faz nada com ele: só grava CNPJs que ainda não existem.</p>
             <div class="linha">Valor da coluna 'origem' no banco: <input id="cfg-origem" class="medio"></div>
             <div class="barra"><button class="btn verde" id="btn-cfg-salvar">Salvar configuração</button>
               <button class="btn cinza" id="btn-cfg-desfazer">Desfazer alterações</button></div>

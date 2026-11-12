@@ -353,8 +353,9 @@ const ROT_EXEC = { concluida: "concluída", interrompida: "interrompida", erro: 
 const FASES = ["Em Análise", "Expirada", "Cancelada", "Ativa"];
 function resumoContagem(e) {
   const k = e.contagem || {};
-  return e.modo === "producao" ? `gravados ${k.gravados || 0} · iguais ${k.igual || 0} · validados ${k.validados || 0}`
-    : `inseriria ${k.inseriria || 0} · atualizaria ${k.atualizaria || 0} · igual ${k.igual || 0}` + (k.sem_comparacao ? ` · sem comparação ${k.sem_comparacao}` : "");
+  const ja = k.cnpj_ja_existe ? ` · CNPJ já existia ${k.cnpj_ja_existe}` : "";
+  return e.modo === "producao" ? `gravados ${k.gravados || 0} · iguais ${k.igual || 0} · validados ${k.validados || 0}` + ja
+    : `inseriria ${k.inseriria || 0} · atualizaria ${k.atualizaria || 0} · igual ${k.igual || 0}` + (k.sem_comparacao ? ` · sem comparação ${k.sem_comparacao}` : "") + ja;
 }
 function mostrarSub(nome) {
   E.sub = nome;
@@ -434,6 +435,7 @@ function preencherConfig() {
   $("#cfg-ini").value = c.janela_inicio; $("#cfg-fim").value = c.janela_fim;
   $("#cfg-intervalo").value = c.intervalo_min; $("#cfg-origem").value = c.origem || "";
   $("#cfg-proteger").checked = c.proteger_servicos !== false;
+  $("#cfg-apenas-novos").checked = !!c.apenas_novos;
   $("#cfg-fases").innerHTML = FASES.map((f) => `<label><input type="checkbox" value="${esc(f)}" ${c.fases.includes(f) ? "checked" : ""}> ${esc(f)}</label>`).join("");
   $("#cfg-certs").innerHTML = st.certificados.map((x) => `<label><input type="checkbox" value="${esc(x.id)}" ${c.certificados.includes(x.id) ? "checked" : ""}> ${esc(x.id)}. ${esc(x.nome)}</label>`).join("");
   E.rpaCfgCarregada = true;
@@ -455,7 +457,7 @@ $("#btn-cfg-salvar").addEventListener("click", async () => {
     intervalo_min: parseInt($("#cfg-intervalo").value, 10) || 60,
     fases: $$("#cfg-fases input").filter((c) => c.checked).map((c) => c.value),
     certificados: $$("#cfg-certs input").filter((c) => c.checked).map((c) => +c.value),
-    proteger_servicos: $("#cfg-proteger").checked, origem: $("#cfg-origem").value.trim() || null,
+    proteger_servicos: $("#cfg-proteger").checked, apenas_novos: $("#cfg-apenas-novos").checked, origem: $("#cfg-origem").value.trim() || null,
     usuario: `${E.usuario} (web)`,
   };
   const avisos = [];

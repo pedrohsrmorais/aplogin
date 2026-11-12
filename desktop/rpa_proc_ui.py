@@ -64,9 +64,11 @@ def _duracao(ini: str | None, fim: str | None) -> str:
 def _resumo_contagem(e: dict) -> str:
     k = e.get("contagem") or {}
     if e.get("modo") == "producao":
-        return f"gravados {k.get('gravados', 0)} · iguais {k.get('igual', 0)} · validados {k.get('validados', 0)}"
+        return (f"gravados {k.get('gravados', 0)} · iguais {k.get('igual', 0)} · validados {k.get('validados', 0)}"
+                + (f" · CNPJ já existia {k['cnpj_ja_existe']}" if k.get("cnpj_ja_existe") else ""))
     return (f"inseriria {k.get('inseriria', 0)} · atualizaria {k.get('atualizaria', 0)} · igual {k.get('igual', 0)}"
-            + (f" · sem comparação {k['sem_comparacao']}" if k.get("sem_comparacao") else ""))
+            + (f" · sem comparação {k['sem_comparacao']}" if k.get("sem_comparacao") else "")
+            + (f" · CNPJ já existia {k['cnpj_ja_existe']}" if k.get("cnpj_ja_existe") else ""))
 
 
 
@@ -174,6 +176,11 @@ class PaginaRpaProc:
         ctk.CTkLabel(cfg, text="Se a leitura de agora vier incompleta (ex.: PDF sem texto), não apaga os serviços "
                                "que já estão no banco.", text_color="gray60", anchor="w", justify="left",
                      wraplength=420).pack(anchor="w", padx=10, pady=(0, 4))
+        self._rpa_apenas_novos = ctk.CTkCheckBox(cfg, text="Apenas insert em CNPJs novos")
+        self._rpa_apenas_novos.pack(anchor="w", padx=10, pady=(10, 0))
+        ctk.CTkLabel(cfg, text="Se o CNPJ já tem alguma linha no banco (neste certificado), não faz nada com ele: "
+                               "só grava CNPJs que ainda não existem.", text_color="gray60", anchor="w",
+                     justify="left", wraplength=420).pack(anchor="w", padx=10, pady=(0, 4))
         linha = ctk.CTkFrame(cfg, fg_color="transparent")
         linha.pack(anchor="w", padx=10, pady=4)
         ctk.CTkLabel(linha, text="Valor da coluna 'origem' no banco:").pack(side="left")
@@ -387,6 +394,7 @@ class PaginaRpaProc:
         for cid, cb in self._rpa_certs.items():
             (cb.select if cid in cfg["certificados"] else cb.deselect)()
         (self._rpa_proteger.select if cfg.get("proteger_servicos", True) else self._rpa_proteger.deselect)()
+        (self._rpa_apenas_novos.select if cfg.get("apenas_novos") else self._rpa_apenas_novos.deselect)()
         self._rpa["cfg_carregada"] = True
 
     def _rpa_ao_mudar_modo(self, valor: str, confirmar: bool = True):
@@ -411,6 +419,7 @@ class PaginaRpaProc:
             "fases": [f for f, cb in self._rpa_fases.items() if cb.get()] or FASES,
             "certificados": [cid for cid, cb in self._rpa_certs.items() if cb.get()],
             "proteger_servicos": bool(self._rpa_proteger.get()),
+            "apenas_novos": bool(self._rpa_apenas_novos.get()),
             "origem": self._rpa_origem.get().strip() or None,
             "usuario": self._usuario,
         }

@@ -162,6 +162,13 @@ class BancoPostgres:
             conn.close()
 
 
+    def existe_cnpj(self, cnpj, sessao) -> bool:
+        """O CNPJ já tem alguma linha neste certificado (qualquer validade)?"""
+        with self._conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM cnpj_certificados WHERE cnpj = %s AND certificado_sessao = %s LIMIT 1",
+                        (cnpj, sessao))
+            return cur.fetchone() is not None
+
     def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
         """Volta a linha para `antes` (None = apaga) se ela ainda for igual a `esperado`.
         Retorna "ok", "conflito" (mudou depois) ou "sumiu" (não existe mais)."""
@@ -236,6 +243,11 @@ class BancoRest:
         self._req("PATCH", "?" + self._filtro(cnpj, sessao, validade), campos, prefer="return=minimal")
 
 
+    def existe_cnpj(self, cnpj, sessao) -> bool:
+        q = urllib.parse.quote
+        linhas = self._req("GET", f"?select=cnpj&cnpj=eq.{q(cnpj)}&certificado_sessao=eq.{q(sessao)}&limit=1")
+        return bool(linhas)
+
     def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
         """Igual ao do Postgres, mas lê e escreve em dois pedidos (o REST não tem transação)."""
         atual = self.ler(*chave)
@@ -276,6 +288,9 @@ class BancoMemoria:
             r.update({"status_procuracao": status, "atualizado_em": agora_iso, "origem": origem})
             if certificados_id is not None:
                 r["certificados_id"] = certificados_id
+
+    def existe_cnpj(self, cnpj, sessao) -> bool:
+        return any(k[0] == cnpj and k[1] == sessao for k in self.linhas)
 
     def restaurar(self, chave: tuple, antes: dict | None, esperado: dict | None) -> str:
         atual = self.ler(*chave)

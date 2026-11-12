@@ -420,3 +420,22 @@ def test_desfazer_so_a_marcacao(client):
     sql = client.get(f"/api/rpa-proc/desfazer/{did}/sql", headers=H, params={"so_sem_mudanca": True}).text
     assert "33333333000133" not in sql
     BancoMemoria.linhas[chave_mudou] = antes_mudou
+
+
+def test_apenas_insert_em_cnpjs_novos(client):
+    """Com "Apenas insert em CNPJs novos", CNPJ que já tem linha no banco (neste certificado) não é tocado."""
+    antes = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
+    assert client.put("/api/rpa-proc/config", headers=H, json={"apenas_novos": True}).json()["config"]["apenas_novos"]
+    try:
+        e, ev, res = _executar(client, reprocessar=True, fases=["Ativa"])
+    finally:
+        client.put("/api/rpa-proc/config", headers=H, json={"apenas_novos": False})
+    assert e["apenas_novos"] is True and e["status"] == "concluida", e
+    k = e["contagem"]
+    assert k["cnpj_ja_existe"] == 2 and k["inseriria"] == 2, k     # CARVALHO e DELTA já existem
+    assert _linha_de(res, "22.222.222/0001-22")["acao"] == "cnpj_ja_existe"
+    # DELTA: a linha consolidada teria validade nova (2031), mas o CNPJ já existe → nada
+    assert _linha_de(res, "33.333.333/0001-33")["acao"] == "cnpj_ja_existe"
+    assert _linha_de(res, "44.444.444/0001-44")["acao"] == "inserir"   # CNPJ novo
+    assert BancoMemoria.linhas == antes                                # simulação: nada gravado
+    assert any("APENAS INSERT EM CNPJs NOVOS" in x["mensagem"] for x in ev)

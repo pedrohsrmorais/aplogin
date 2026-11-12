@@ -43,6 +43,7 @@ class Config(BaseModel):
     certificados: list[int] | None = None
     fases: list[str] | None = None
     proteger_servicos: bool | None = None
+    apenas_novos: bool | None = None
     origem: str | None = None
     usuario: str | None = None      # quem mudou (aparece nos eventos)
 

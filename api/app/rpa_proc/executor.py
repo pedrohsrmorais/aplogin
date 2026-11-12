@@ -76,6 +76,7 @@ class Execucao:
         self.modo = cfg["modo"]
         self.validar = cfg.get("validar_em_analise") and self.modo == "producao"
         self.proteger = cfg.get("proteger_servicos", True)
+        self.apenas_novos = bool(cfg.get("apenas_novos"))
         self.origem_db = cfg.get("origem") or "APLOGIN"
         self.reprocessar = reprocessar
         self.janela_aberta = janela_aberta          # None = manual (ignora a janela)
@@ -88,12 +89,13 @@ class Execucao:
             "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid4().hex[:4],
             "inicio": registro.agora_iso(), "fim": None, "status": "rodando", "motivo": None,
             "origem": origem, "modo": self.modo, "validar_em_analise": bool(self.validar),
+            "apenas_novos": self.apenas_novos,
             "reprocessar": reprocessar, "fases": self.fases,
             "certificados": [{"id": c["id"], "nome": c["nome"], "status": "na fila"} for c in self.certs],
             "atual": None,
             "contagem": {"itens_vistos": 0, "processados": 0, "pulados_cache": 0, "gravados": 0,
                          "inseriria": 0, "atualizaria": 0, "igual": 0, "sem_comparacao": 0, "validados": 0,
-                         "nao_existe": 0, "consolidadas": 0, "incompletas": 0, "erros": 0},
+                         "nao_existe": 0, "consolidadas": 0, "incompletas": 0, "cnpj_ja_existe": 0, "erros": 0},
         }
 
     # ── utilidades ───────────────────────────────────────────────────────────
@@ -140,7 +142,8 @@ class Execucao:
     async def rodar(self):
         registro.nova_execucao(self.info)
         self.ev(f"Execução {self.id} iniciada ({self.info['origem']}) | modo {self.modo.upper()}"
-                f"{' + VALIDAR Em Análise' if self.validar else ''} | {len(self.certs)} certificado(s) | "
+                f"{' + VALIDAR Em Análise' if self.validar else ''}"
+                f"{' | APENAS INSERT EM CNPJs NOVOS' if self.apenas_novos else ''} | {len(self.certs)} certificado(s) | "
                 f"fases: {', '.join(self.fases)}" + (" | reprocessar tudo (ignora cache)" if self.reprocessar else ""),
                 tipo="execucao")
         pw = browser = None
@@ -193,6 +196,8 @@ class Execucao:
                        if self.modo == "producao" else
                        f"simulação → inseriria {k['inseriria']}, atualizaria {k['atualizaria']}, igual {k['igual']}"
                        + (f", sem comparação {k['sem_comparacao']}" if k['sem_comparacao'] else ""))
+                    + (f", {k['cnpj_ja_existe']} CNPJ(s) já existiam (Apenas insert em CNPJs novos)"
+                       if k.get("cnpj_ja_existe") else "")
                     + f", {k['erros']} erro(s).", nivel="erro" if self.info["status"] == "erro" else "info",
                     tipo="execucao")
 
@@ -616,6 +621,33 @@ class Execucao:
                 erro_leitura = str(e)
                 logger.exception(f"[{self.id}] banco SELECT falhou ({linha['cnpj']}, {sessao}, {validade})")
         situacao = proc.get("situacao") or ""
+        if self.apenas_novos and self.banco and not erro_leitura:
+            # "Apenas insert em CNPJs novos": CNPJ que já tem alguma linha neste certificado não é tocado
+            try:
+                ja_existe = atual is not None or await asyncio.to_thread(self.banco.existe_cnpj, linha["cnpj"], sessao)
+            except Exception as e:
+                ja_existe, erro_leitura = None, str(e)
+                logger.exception(f"[{self.id}] banco: falha ao conferir se o CNPJ {linha['cnpj']} já existe")
+            if ja_existe:
+                self.conta("cnpj_ja_existe")
+                if contar:
+                    self.conta("processados")
+                msg = "CNPJ já existe no banco — nada feito (Apenas insert em CNPJs novos)"
+                prefixo = (f"[Ativa] {nome} ({documento}): LINHA CONSOLIDADA de {len(consolidado_de)} Ativas → "
+                           if consolidado_de and len(consolidado_de) > 1 else f"[{fase}] {nome} ({documento}) ")
+                self.ev(f"{prefixo}val. {validade} — {msg}", tipo="item", **base)
+                registro.resultado(self.id, {
+                    "ts": registro.agora_iso(), "certificado": cert["nome"], "certificado_sessao": sessao,
+                    "fase": "Ativa (consolidada)" if consolidado_de and len(consolidado_de) > 1 else fase,
+                    "documento": documento, "nome": nome, "validade": validade, "metodo": proc.get("metodo"),
+                    "situacao_servicos": situacao, "servicos_faltantes": proc.get("faltantes"),
+                    "dados_cancelamento": proc.get("dados_cancelamento"),
+                    "data_procuracao": linha.get("data_procuracao"), "linha": linha, "acao": "cnpj_ja_existe",
+                    "diferencas": {}, "antes": atual, "banco_lido": True, "protegido": False, "modo": self.modo,
+                    "gravado": False, "erro": None, "sem_mudanca": False, "so_atualiza": so_atualiza,
+                    "texto_banco": msg, **({"consolidado_de": consolidado_de} if consolidado_de else {}),
+                })
+                return
         protegido = False
         if (self.proteger and atual and situacao.strip() in regras.SITUACOES_INCOMPLETAS
                 and (atual.get("todos_servicos") or atual.get("servicos"))):

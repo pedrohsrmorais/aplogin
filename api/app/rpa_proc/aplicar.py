@@ -70,7 +70,10 @@ async def gravar_selecionados(exec_id: str, itens: list[int], confirmar: bool, f
                 continue
             linha = r.get("linha")
             if not linha:
-                saida.append({**item, "resultado": "sem_linha", "motivo": "a simulação não montou a linha"})
+                saida.append({**item, "resultado": "sem_linha", "motivo": (
+                    "este item não vai sozinho para o banco (Em Análise, ou Ativa que entra na linha consolidada "
+                    "do CNPJ: grave a linha consolidada)" if r.get("acao") in ("nao_grava", "lida")
+                    else "a simulação não montou a linha")})
                 continue
             chave = (linha["cnpj"], linha["certificado_sessao"], linha["validade"])
             try:
@@ -88,6 +91,10 @@ async def gravar_selecionados(exec_id: str, itens: list[int], confirmar: bool, f
                 protegido = True
             dif = banco_mod.diferencas(nova, atual)
             acao = "inserir" if atual is None else ("atualizar" if dif else "igual")
+            if acao == "inserir" and r.get("so_atualiza"):
+                saida.append({**item, "resultado": "nao_existe",
+                              "motivo": "não existe no banco (Expirada/Cancelada só atualizam linhas existentes)"})
+                continue
             conflito = None
             if r.get("banco_lido") and "antes" in r:
                 if not banco_mod.mesma_linha(atual, r["antes"]):

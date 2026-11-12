@@ -111,6 +111,8 @@ def diferencas(nova: dict, atual: dict | None) -> dict:
         antes, depois = _normalizar(atual.get(campo)), nova.get(campo)
         if campo in ("data_procuracao", "certificados_id") and depois is None:
             continue   # COALESCE: não apaga
+        if isinstance(antes, list) and isinstance(depois, list) and sorted(map(str, antes)) == sorted(map(str, depois)):
+            continue   # mesma lista em outra ordem não é mudança
         if (antes or None) != (depois or None) and antes != depois:
             dif[campo] = [antes, depois]
     return dif

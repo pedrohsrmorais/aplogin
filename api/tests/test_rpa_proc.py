@@ -126,6 +126,28 @@ def test_regras_linha_do_banco():
     assert regras.montar_linha(reg, SESSAO, 8, "agora", "APLOGIN")["servicos"] == []
 
 
+def test_regras_servicos_pelo_cod_e_consolidacao():
+    texto = ("Serviços Autorizados\n \nPGDAS-D - a partir de 01/2018 Cód.00146\n \nCHAT RFB e Receita Atende - Todos "
+             "os serviços disponíveis para atendimento Cód.00197\nPELOTAS, 12 de Novembro de 2026.\nConsulte a página "
+             "de autenticação no final deste documento.")
+    assert regras.servicos_do_pdf(texto) == ["PGDAS-D - a partir de 01/2018",
+                                             "CHAT RFB e Receita Atende - Todos os serviços disponíveis para atendimento"]
+    situacao, faltantes = regras.auditar_pdf(texto)
+    assert situacao.startswith("PGDAS-D") and "CHATRFB" not in faltantes          # apelido do CHAT RFB
+    assert regras.servicos_do_pdf("Serviços Autorizados\nTodos os serviços") == []
+    a = {"cnpj": "1", "validade": "30/04/2027", "todos_servicos": False, "servicos": ["X", "Y"],
+         "data_procuracao": "2026-05-14", "nome_empresa": "A"}
+    b = {"cnpj": "1", "validade": "01/05/2027", "todos_servicos": False, "servicos": ["Y", "PGDAS-D"],
+         "data_procuracao": "2026-11-12", "nome_empresa": "B"}
+    linha, idx = regras.consolidar_ativas([a, b], ["JORGE", "JORGE ZANETTI"], SESSAO, 8, "agora", "APLOGIN")
+    assert idx == 1 and linha["validade"] == "01/05/2027" and linha["servicos"] == ["X", "Y", "PGDAS-D"]
+    assert linha["data_procuracao"] == "2026-11-12" and linha["status_procuracao"] == "Ativa"
+    assert linha["nome_empresa"] == "JORGE ZANETTI" and linha["dados_cancelamento"] is None
+    todos, _ = regras.consolidar_ativas([a, {**b, "todos_servicos": True, "servicos": ["TODOS"]}], ["", ""],
+                                        SESSAO, 8, "agora", "APLOGIN")
+    assert todos["todos_servicos"] and todos["servicos"] == ["TODOS"] and todos["servicos_faltantes"] == []
+
+
 def test_janela_de_horario(client):
     agendador.atualizar_config({"janela_inicio": "22:00", "janela_fim": "06:00"})
     assert agendador.janela_aberta(datetime(2026, 1, 1, 23, 30)) and agendador.janela_aberta(datetime(2026, 1, 1, 5, 0))
@@ -146,73 +168,97 @@ def test_config_valida(client):
 EXECS = {}
 
 
+def _linha_de(res, documento):
+    """O resultado que vai para o banco (Expirada/Cancelada, ou a linha consolidada das Ativas)."""
+    return next(r for r in res if r["documento"] == documento and r.get("linha"))
+
+
 def test_simulacao_nao_grava_nem_valida_e_compara_com_o_banco(client):
     antes = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
     e, ev, res = _executar(client)
     EXECS["simulacao"] = e["id"]
     assert e["status"] == "concluida", e
     k = e["contagem"]
-    assert k["processados"] == 8 and k["gravados"] == 0 and k["validados"] == 0 and k["erros"] == 0, k
-    assert (k["inseriria"], k["atualizaria"], k["igual"]) == (5, 1, 2), k
+    assert k["processados"] == 9 and k["gravados"] == 0 and k["validados"] == 0 and k["erros"] == 0, k
+    assert (k["inseriria"], k["atualizaria"], k["igual"]) == (2, 0, 1), k
+    assert (k["nao_existe"], k["consolidadas"], k["incompletas"]) == (2, 1, 1), k
     assert BancoMemoria.linhas == antes                                    # nada gravado
     log = _mock("/api/_log")
     assert log["validacoes"] == [] and log["representar"] == 0             # não validou, não clicou em Representar
-    por_doc = {r["documento"]: r for r in res}
-    assert "99.999.999/0001-99" not in por_doc                             # aba Concedidas ignorada
-    assert por_doc["22.222.222/0001-22"]["acao"] == "igual"
-    assert por_doc["33.333.333/0001-33"]["acao"] == "atualizar"
-    assert set(por_doc["33.333.333/0001-33"]["diferencas"]) >= {"todos_servicos", "servicos"}
-    assert por_doc["55.555.555/0001-55"]["protegido"] is True               # PDF sem texto não apaga o banco
-    assert por_doc["44.444.444/0001-44"]["metodo"] == "pdf/fitz"            # PDF pego sem tela (URL blob:)
-    assert por_doc["66.666.666/0001-66"]["dados_cancelamento"].startswith("Expirada por decurso")
-    assert por_doc["11.111.111/0001-11"]["data_procuracao"] == "2026-07-08"   # início da vigência
-    # o "antes" (linha do banco na hora da simulação) fica nos resultados
-    assert por_doc["22.222.222/0001-22"]["antes"]["nome_empresa"] == "CARVALHO INDUSTRIA LTDA"
-    assert por_doc["44.444.444/0001-44"]["antes"] is None and por_doc["44.444.444/0001-44"]["banco_lido"]
+    docs = {r["documento"] for r in res}
+    assert "99.999.999/0001-99" not in docs                                # aba Concedidas ignorada
+
+    # Em Análise: não grava
+    alfa = next(r for r in res if r["documento"] == "11.111.111/0001-11")
+    assert alfa["acao"] == "nao_grava" and alfa["linha"] is None and alfa["data_procuracao"] == "2026-07-08"
+    # Expirada/Cancelada: só atualizam linha que já existe
+    gama = _linha_de(res, "66.666.666/0001-66")
+    assert gama["acao"] == "nao_existe" and gama["so_atualiza"] and gama["dados_cancelamento"].startswith("Expirada")
+    assert _linha_de(res, "77.777.777/0001-77")["acao"] == "nao_existe"
+    # Ativa: CARVALHO igual; EPSILON nova; FOXTROT (PDF sem texto) não grava
+    carvalho = _linha_de(res, "22.222.222/0001-22")
+    assert carvalho["acao"] == "igual" and carvalho["antes"]["nome_empresa"] == "CARVALHO INDUSTRIA LTDA"
+    epsilon = _linha_de(res, "44.444.444/0001-44")
+    assert epsilon["acao"] == "inserir" and epsilon["antes"] is None and epsilon["banco_lido"]
+    assert any(r["documento"] == "44.444.444/0001-44" and r["metodo"] == "pdf/fitz" for r in res)   # PDF sem tela
+    assert not any(r["documento"] == "55.555.555/0001-55" and r.get("linha") for r in res)
+    # DELTA: duas Ativas → uma linha (validade mais longa, serviços das duas, data mais recente)
+    delta = _linha_de(res, "33.333.333/0001-33")
+    linha = delta["linha"]
+    assert delta["fase"] == "Ativa (consolidada)" and len(delta["consolidado_de"]) == 2
+    assert linha["validade"] == "01/09/2031" and linha["status_procuracao"] == "Ativa" and delta["acao"] == "inserir"
+    assert linha["data_procuracao"] == "2026-11-10" and linha["todos_servicos"] is False
+    assert {"PGDAS-D - a partir de 01/2018", "Acessar o sistema DCTFWeb", "Processos Digitais",
+            "Situação Fiscal do Contribuinte"} <= set(linha["servicos"])
+    assert len(linha["servicos"]) == len(set(linha["servicos"]))            # sem repetir
+    assert "CHATRFB - Todos os serviços disponíveis no canal de atendimento" not in linha["servicos_faltantes"]
+    assert "Acessar o sistema DCTFWeb" not in linha["servicos_faltantes"]
+
     msgs = " | ".join(x["mensagem"] for x in ev)
     assert "SIMULAÇÃO: validaria 11.111.111/0001-11" in msgs
-    assert "123.456.789-09 é CPF — extraído mas NÃO validado" in msgs
+    assert "123.456.789-09 é CPF — NÃO validado" in msgs
+    assert "LINHA CONSOLIDADA de 2 Ativas" in msgs
+    assert "CNPJ NÃO gravado nesta execução" in msgs                        # FOXTROT
     assert any(x["tipo"] == "plano" for x in ev)
-    # conferência da paginação contra o contador do filtro (Ativa tem 4 itens em páginas de 3)
+    # conferência da paginação contra o contador do filtro (Ativa tem 5 itens em páginas de 3)
     assert "Studio Varejo [Ativa]: página 2." in msgs
-    assert "Studio Varejo [Ativa]: 4 de 4 item(ns) percorridos." in msgs
+    assert "Studio Varejo [Ativa]: 5 de 5 item(ns) percorridos." in msgs
     assert "Studio Varejo [Em Análise]: 2 de 2 item(ns) percorridos." in msgs
     assert "passaram pela paginação" not in msgs and "a paginação parou" not in msgs
 
 
-
 # ── Simulação → banco: "Gravar selecionados" ─────────────────────────────────
-
-def _idx(res, documento):
-    return next(r["idx"] for r in res if r["documento"] == documento)
-
 
 def test_gravar_selecionados_da_simulacao_e_desfazer(client):
     exec_id = EXECS["simulacao"]
     res = client.get(f"/api/rpa-proc/execucoes/{exec_id}/resultados", headers=H).json()["resultados"]
-    delta, novo, carvalho = (_idx(res, d) for d in ("33.333.333/0001-33", "44.444.444/0001-44", "22.222.222/0001-22"))
+    delta, novo, carvalho, gama = (_linha_de(res, d)["idx"] for d in (
+        "33.333.333/0001-33", "44.444.444/0001-44", "22.222.222/0001-22", "66.666.666/0001-66"))
+    so_lida = next(r["idx"] for r in res if r["documento"] == "33.333.333/0001-33" and r["acao"] == "lida")
     original = {k: dict(v) for k, v in BancoMemoria.linhas.items()}
     # Outro processo mudou a linha da CARVALHO depois da simulação
     BancoMemoria.linhas[("22222222000122", SESSAO, "30/11/2026")]["nome_empresa"] = "CARVALHO (MUDADO POR OUTRO)"
     url = f"/api/rpa-proc/execucoes/{exec_id}/gravar"
 
-    previa = client.post(url, headers=H, json={"itens": [delta, novo, carvalho, 999]}).json()
+    previa = client.post(url, headers=H, json={"itens": [delta, novo, carvalho, gama, so_lida, 999]}).json()
     assert previa["confirmado"] is False and previa["diario"] is None
     por = {i["idx"]: i for i in previa["itens"]}
-    assert por[delta]["resultado"] == "gravar" and por[delta]["acao"] == "atualizar"
-    assert {"todos_servicos", "servicos"} <= set(por[delta]["diferencas"])
+    assert por[delta]["resultado"] == "gravar" and por[delta]["acao"] == "inserir"
     assert por[novo]["resultado"] == "gravar" and por[novo]["acao"] == "inserir"
     assert por[carvalho]["resultado"] == "conflito" and "nome_empresa" in por[carvalho]["conflito"]
+    assert por[gama]["resultado"] == "nao_existe"                          # Expirada não insere
+    assert por[so_lida]["resultado"] == "sem_linha"                        # vai pela linha consolidada
     assert por[999]["resultado"] == "invalido"
-    assert BancoMemoria.linhas[("33333333000133", SESSAO, "01/09/2030")]["todos_servicos"] is True   # prévia não grava
+    assert ("33333333000133", SESSAO, "01/09/2031") not in BancoMemoria.linhas   # prévia não grava
 
     r = client.post(url, headers=H, json={"itens": [delta, novo, carvalho], "confirmar": True, "usuario": "Pedro"}).json()
     assert r["contagem"] == {"gravado": 2, "conflito": 1}, r["contagem"]
     diario_id = r["diario"]
     assert diario_id.startswith("apl-")
     linhas = BancoMemoria.linhas
-    assert linhas[("33333333000133", SESSAO, "01/09/2030")]["todos_servicos"] is False
-    assert linhas[("33333333000133", SESSAO, "01/09/2030")]["data_procuracao"] == "2026-03-15"     # COALESCE
+    nova_delta = linhas[("33333333000133", SESSAO, "01/09/2031")]
+    assert "PGDAS-D - a partir de 01/2018" in nova_delta["servicos"] and nova_delta["origem"] == "APLOGIN"
+    assert linhas[("33333333000133", SESSAO, "01/09/2030")] == original[("33333333000133", SESSAO, "01/09/2030")]
     assert any(k[0] == "44444444000144" for k in linhas)                                         # inserida
     assert linhas[("22222222000122", SESSAO, "30/11/2026")]["nome_empresa"] == "CARVALHO (MUDADO POR OUTRO)"
 
@@ -225,26 +271,25 @@ def test_gravar_selecionados_da_simulacao_e_desfazer(client):
     # Diário de desfazer
     d = client.get(f"/api/rpa-proc/desfazer/{diario_id}", headers=H).json()
     assert d["diario"]["tipo"] == "aplicacao" and d["diario"]["simulacao"] == exec_id and d["diario"]["por"] == "Pedro"
-    assert d["diario"]["gravacoes"] == 2 and d["diario"]["inseridas"] == 1
+    assert d["diario"]["gravacoes"] == 2 and d["diario"]["inseridas"] == 2
     entradas = {e["documento"]: e for e in d["entradas"]}
-    assert entradas["33.333.333/0001-33"]["antes"]["todos_servicos"] is True        # como era
-    assert entradas["33.333.333/0001-33"]["depois"]["todos_servicos"] is False      # como ficou
-    assert entradas["44.444.444/0001-44"]["acao"] == "inseriu"
+    assert entradas["33.333.333/0001-33"]["antes"] is None and entradas["33.333.333/0001-33"]["acao"] == "inseriu"
 
     # Outro processo mexe na linha inserida: o desfazer não passa por cima dela
     chave_novo = next(k for k in linhas if k[0] == "44444444000144")
     linhas[chave_novo]["origem"] = "RPA"
     previa = client.post(f"/api/rpa-proc/desfazer/{diario_id}", headers=H, json={}).json()
     por = {i["documento"]: i["resultado"] for i in previa["itens"]}
-    assert por == {"33.333.333/0001-33": "restaurar", "44.444.444/0001-44": "conflito"}
+    assert por == {"33.333.333/0001-33": "apagar", "44.444.444/0001-44": "conflito"}
     sql = client.get(f"/api/rpa-proc/desfazer/{diario_id}/sql", headers=H)
     assert sql.status_code == 200 and "BEGIN;" in sql.text and "COMMIT;" in sql.text
     assert "DELETE FROM cnpj_certificados WHERE cnpj = '44444444000144'" in sql.text
-    assert "UPDATE cnpj_certificados SET" in sql.text and "AND origem = 'APLOGIN'" in sql.text
+    assert "DELETE FROM cnpj_certificados WHERE cnpj = '33333333000133'" in sql.text
+    assert "AND origem = 'APLOGIN'" in sql.text
 
     feito = client.post(f"/api/rpa-proc/desfazer/{diario_id}", headers=H, json={"confirmar": True}).json()
     assert feito["contagem"] == {"ok": 1, "conflito": 1}
-    assert linhas[("33333333000133", SESSAO, "01/09/2030")] == original[("33333333000133", SESSAO, "01/09/2030")]
+    assert ("33333333000133", SESSAO, "01/09/2031") not in linhas
     assert chave_novo in linhas                                             # conflito: ficou
     assert client.get(f"/api/rpa-proc/desfazer/{diario_id}", headers=H).json()["diario"]["desfeitas"] == 1
 
@@ -261,10 +306,12 @@ def test_gravar_so_de_simulacao(client):
 
 
 def test_segunda_simulacao_usa_o_cache(client):
-    e, _ev, _res = _executar(client)
+    e, _ev, res = _executar(client)
     k = e["contagem"]
     # tudo em dia, menos o PDF sem texto (extração incompleta é sempre re-tentada, como no RPA)
-    assert k["pulados_cache"] == 7 and k["processados"] == 1, k
+    assert k["pulados_cache"] == 8 and k["processados"] == 1, k
+    # a linha consolidada da DELTA é montada de novo com o que ficou no cache (sem abrir os PDFs)
+    assert _linha_de(res, "33.333.333/0001-33")["linha"]["validade"] == "01/09/2031"
 
 
 def test_parar(client):
@@ -292,26 +339,27 @@ def test_producao_grava_e_valida_so_cnpj(client):
     assert e["status"] == "concluida", e
     k = e["contagem"]
     assert k["validados"] == 1 and k["erros"] == 0, k
-    # A também aparece em Ativa depois de validada (9 itens). Linha igual ao banco não é gravada:
-    # atualizado_em e origem (APLOGIN) só mudam quando muda algum dado
-    assert k["processados"] == 9 and k["gravados"] + k["igual"] == 9 and k["igual"] >= 1, k
+    # ALFA validada vira Ativa e entra na fase Ativa (linha nova); DELTA consolidada (linha nova);
+    # EPSILON nova; CARVALHO igual (nada gravado); FOXTROT incompleta; GAMA/HOTEL não existem
+    assert (k["gravados"], k["igual"], k["nao_existe"], k["incompletas"]) == (3, 1, 2, 1), k
     EXECS["gravados"] = k["gravados"]
+    assert _mock("/api/_log")["validacoes"] == ["11.111.111/0001-11"]   # CPF nunca é validado
+    linhas = BancoMemoria.linhas
+    assert linhas[("11111111000111", SESSAO, "31/12/2027")]["status_procuracao"] == "Ativa"
+    assert not any(k[0] == "12345678909" for k in linhas)                 # Em Análise não grava
+    assert not any(k[0] in ("66666666000166", "77777777000177") for k in linhas)   # Expirada/Cancelada não inserem
+    antiga = EXECS["antes_producao"][("33333333000133", SESSAO, "01/09/2030")]
+    assert linhas[("33333333000133", SESSAO, "01/09/2030")] == antiga     # Ativa mais antiga: fica como está
+    delta = linhas[("33333333000133", SESSAO, "01/09/2031")]
+    assert delta["todos_servicos"] is False and "PGDAS-D - a partir de 01/2018" in delta["servicos"]
+    assert delta["data_procuracao"] == "2026-11-10" and delta["origem"] == "APLOGIN"
+    assert linhas[("55555555000155", SESSAO, "04/12/2030")]["servicos"] == ["TODOS"]   # incompleta: não mexe
     iguais = [r for r in res if r.get("sem_mudanca")]
     assert iguais and all(not r["gravado"] and not r["erro"] for r in iguais)
     for r in iguais:                                  # nada mudou na linha: nem atualizado_em nem origem
         chave = (r["linha"]["cnpj"], SESSAO, r["validade"])
-        assert {c: BancoMemoria.linhas[chave][c] for c in ("atualizado_em", "origem")} == \
+        assert {c: linhas[chave][c] for c in ("atualizado_em", "origem")} == \
                {c: r["antes"][c] for c in ("atualizado_em", "origem")}
-    assert any(r["antes"]["origem"] == "RPA" for r in iguais)
-    assert _mock("/api/_log")["validacoes"] == ["11.111.111/0001-11"]   # CPF nunca é validado
-    linhas = BancoMemoria.linhas
-    assert linhas[("11111111000111", SESSAO, "31/12/2027")]["status_procuracao"] == "Ativa"
-    cpf = linhas[("12345678909", SESSAO, "30/06/2027")]
-    assert cpf["status_procuracao"] == "Em Análise" and cpf["todos_servicos"] is False
-    delta = linhas[("33333333000133", SESSAO, "01/09/2030")]
-    assert delta["todos_servicos"] is False and {"Processos Digitais", "Acessar o sistema DCTFWeb"} <= set(delta["servicos"])
-    assert delta["data_procuracao"] == "2026-03-15" and delta["origem"] == "APLOGIN"
-    assert linhas[("55555555000155", SESSAO, "04/12/2030")]["servicos"] == ["TODOS"]   # protegido
     assert any(x["nivel"] == "acao" and "VALIDADO no portal" in x["mensagem"] for x in ev)
     client.put("/api/rpa-proc/config", headers=H, json={"modo": "simulacao", "validar_em_analise": False})
 
@@ -320,15 +368,11 @@ def test_desfazer_execucao_de_producao(client):
     exec_id = EXECS["producao"]
     diarios = {d["id"]: d for d in client.get("/api/rpa-proc/desfazer", headers=H).json()["diarios"]}
     d = diarios[exec_id]
-    assert d["tipo"] == "execucao" and d["gravacoes"] == EXECS["gravados"] + 1   # upserts + o status Ativa do Validar
-    entradas = client.get(f"/api/rpa-proc/desfazer/{exec_id}", headers=H).json()["entradas"]
-    status = [e for e in entradas if e["op"] == "status"]
-    assert len(status) == 1 and status[0]["antes"]["status_procuracao"] == "Em Análise"
-    assert status[0]["depois"]["status_procuracao"] == "Ativa"
+    assert d["tipo"] == "execucao" and d["gravacoes"] == EXECS["gravados"]
     previa = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
     assert set(previa["contagem"]) <= {"restaurar", "apagar"}, previa["contagem"]
     feito = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={"confirmar": True, "usuario": "Pedro"}).json()
-    assert set(feito["contagem"]) == {"ok"} and feito["contagem"]["ok"] == EXECS["gravados"] + 1, feito["contagem"]
+    assert set(feito["contagem"]) == {"ok"} and feito["contagem"]["ok"] == EXECS["gravados"], feito["contagem"]
     assert BancoMemoria.linhas == EXECS["antes_producao"]                 # banco exatamente como antes
     de_novo = client.post(f"/api/rpa-proc/desfazer/{exec_id}", headers=H, json={}).json()
     assert de_novo["itens"] == []                                        # nada mais a desfazer

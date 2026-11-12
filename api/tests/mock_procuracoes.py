@@ -34,6 +34,9 @@ TODOS = ("Todos os serviços existentes e os que vierem a permitir autorização
          "de representação legal, inclusive confissão de débitos, durante o período de validade da autorização.")
 PARCIAIS = ["Acessar o sistema DCTFWeb", "Processos Digitais", "Situação Fiscal do Contribuinte",
             "Cópia de Declaração"]
+# Formato real do PDF: "Nome do serviço Cód.00000" (inclui serviço fora da lista-mestre)
+COD = ["PGDAS-D - a partir de 01/2018 Cód.00146", "Situação Fiscal do Contribuinte Cód.00010",
+       "CHAT RFB e Receita Atende - Todos os serviços disponíveis para atendimento Cód.00197"]
 
 
 def _itens():
@@ -46,6 +49,10 @@ def _itens():
          "servicos": "todos", "rodape": "PORTO ALEGRE, 8 de Julho de 2026."},
         {"nome": "DELTA SERVICOS LTDA", "doc": "33.333.333/0001-33", "validade": "01/09/2030", "situacao": "Ativa",
          "servicos": "parcial", "rodape": "CAXIAS DO SUL, 15 de Março de 2026."},
+        # Segunda Ativa da DELTA (renovação com serviço fora da lista-mestre), PDF com a lista "Cód.":
+        # o aplogin junta as duas numa linha só (validade mais longa, serviços das duas)
+        {"nome": "DELTA SERVICOS LTDA", "doc": "33.333.333/0001-33", "validade": "01/09/2031", "situacao": "Ativa",
+         "servicos": "cod", "rodape": "CAXIAS DO SUL, 10 de Novembro de 2026."},
         {"nome": "EPSILON TRANSPORTES LTDA", "doc": "44.444.444/0001-44", "validade": "20/08/2030", "situacao": "Ativa",
          "servicos": "todos", "rodape": "CANOAS, 2 de Janeiro de 2026."},
         {"nome": "FOXTROT LTDA", "doc": "55.555.555/0001-55", "validade": "04/12/2030", "situacao": "Ativa",
@@ -82,7 +89,8 @@ def _pdf(item) -> bytes:
         imagem = rascunho[0].get_pixmap(dpi=200)              # vira imagem: sem camada de texto
         page.insert_image(page.rect, pixmap=imagem)
     elif item["servicos"] != "sem_texto":
-        serv = TODOS if item["servicos"] == "todos" else "\n".join(PARCIAIS)
+        serv = (TODOS if item["servicos"] == "todos" else "\n".join(COD) if item["servicos"] == "cod"
+                else "\n".join(PARCIAIS))
         texto = (f"AUTORIZAÇÃO DE ACESSO\nOutorgante: {item['nome']} - {item['doc']}\n"
                  f"Serviços Autorizados:\n{serv}\n\n{item['rodape']}\n"
                  "Documento assinado conforme Medida Provisória nº 2.200-2, de 24 de agosto de 2001.")
@@ -148,17 +156,17 @@ function render() {
     <datatable-body-cell><span class="br-tag">${i.situacao}</span></datatable-body-cell>
     <datatable-body-cell>
      ${i.situacao === 'Ativa' ? `<button class="br-button circle" aria-label="Representar" onclick="fetch('/api/_representar',{method:'POST'})"><i class="fa-user"></i></button>` : ''}
-     <button class="br-button circle" aria-label="Visualizar" onclick="ver('${i.doc}')"><i class="fa-file-contract"></i></button>
+     <button class="br-button circle" aria-label="Visualizar" onclick="ver('${i.doc}', '${i.validade}')"><i class="fa-file-contract"></i></button>
      ${i.situacao === 'Em Análise' ? `<button class="br-button circle" aria-label="Validar" onclick="validar('${i.doc}')"><i class="fa-check"></i></button>` : ''}
     </datatable-body-cell></datatable-body-row></datatable-row-wrapper>`).join('');
   ind.textContent = l.length ? `${ini + 1}-${ini + pag.length} de ${l.length} itens` : '0-0 de 0 itens';
   const nx = tr.querySelector('#btn-next-page'); if (ini + tam >= l.length) nx.setAttribute('disabled', ''); else nx.removeAttribute('disabled');
 }
 function ir(d) { pagina += d; tr.querySelector('#corpo').innerHTML = ''; setTimeout(render, 300); }
-async function ver(doc) {
-  const i = itens.find(x => x.doc === doc);
+async function ver(doc, validade) {
+  const i = itens.find(x => x.doc === doc && x.validade === validade);
   if (i.situacao === 'Ativa') {           // como o portal: busca o PDF e abre numa URL blob:
-    const r = await fetch('/api/pdf/' + encodeURIComponent(doc)); const b = await r.blob();
+    const r = await fetch('/api/pdf/' + encodeURIComponent(doc) + '?validade=' + encodeURIComponent(validade)); const b = await r.blob();
     window.open(URL.createObjectURL(b), '_blank'); return; }
   const serv = i.servicos === 'todos' ? `<p>${TODOS}</p>` : `<ol class="lista-sistemas">${PARCIAIS.map(s => `<li><span>${s}</span><small>detalhe</small></li>`).join('')}</ol>`;
   modal.innerHTML = `<div class="br-modal"><h2>Autorização de Acesso</h2><p>Outorgante: ${i.nome} - ${i.doc}</p>
@@ -207,7 +215,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._enviar(200, json.dumps(ESTADO["itens"]), "application/json")
         if caminho.startswith("/api/pdf/"):
             doc = urllib_unquote(caminho.split("/api/pdf/")[1])
-            item = next(i for i in ESTADO["itens"] if i["doc"] == doc)
+            validade = urllib_unquote((urlparse(self.path).query.split("validade=") + [""])[1])
+            item = next(i for i in ESTADO["itens"] if i["doc"] == doc and (not validade or i["validade"] == validade))
             return self._enviar(200, _pdf(item), "application/pdf")
         self._enviar(404, "nao encontrado")
 

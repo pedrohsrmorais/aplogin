@@ -15,6 +15,7 @@ import difflib
 import logging
 import re
 import unicodedata
+from datetime import datetime
 from functools import lru_cache
 
 logger = logging.getLogger("rpa_proc.regras")
@@ -461,3 +462,122 @@ def extracao_completa(situacao_servicos: str) -> bool:
     """Regra do cache do RPA (cnpj_ja_processado): extração vazia/parcial é re-tentada."""
     s = (situacao_servicos or "").strip()
     return bool(s) and s != "N/A" and s not in SITUACOES_INCOMPLETAS
+
+
+# ── aplogin: serviços lidos do PDF pelo "Cód." ────────────────────────────────
+# No PDF da procuração cada serviço autorizado vem como "Nome do serviço Cód.00146". Ler essa
+# lista como está no PDF traz os nomes do portal (iguais aos do modal) e também os serviços que
+# não estão na lista-mestre (ex.: "PGDAS-D - a partir de 01/2018"), que o casamento com a
+# lista-mestre perdia.
+
+RE_COD_SERVICO = re.compile(r"C[óo]d\.?\s*\d{3,6}", re.I)
+_LIXO_PDF = [
+    r"Consulte a p[áa]gina de autentica[çc][ãa]o[^.]*\.",
+    r"\b[A-Z0-9]{4}\.[A-Z0-9]{4}\.[A-Z0-9]{4,6}\.[A-Z0-9]{4}\b(\s+no endere[çc]o\s+\S+)?",
+    r"Documento de \d+ p[áa]gina\(s\) assinado digitalmente\.?",
+    r"Pode ser consultado pelo c[óo]digo[^.]*\.?",
+    r"https?://\S+",
+]
+
+
+def servicos_do_pdf(texto: str) -> list[str]:
+    """Serviços da seção "Serviços Autorizados" do PDF, na ordem e com o nome do PDF.
+    Lista vazia = o PDF não tem a lista com "Cód." (use a regra da lista-mestre)."""
+    if not texto or not RE_COD_SERVICO.search(texto):
+        return []
+    t = re.sub(r"\s+", " ", texto)
+    m = re.search(r"Servi[çc]os Autorizados:?", t, re.I)
+    if m:
+        t = t[m.end():]
+    for padrao in _LIXO_PDF:
+        t = re.sub(padrao, " ", t, flags=re.I)
+    servicos = []
+    for nome in re.findall(r"(.+?)\s*C[óo]d\.?\s*\d{3,6}", t, flags=re.I):
+        nome = re.sub(r"^(\d+\.\s*)+", "", nome.strip(" -–;,.")).strip(" -–;,.")
+        nome = re.sub(r"\s+", " ", nome)
+        if nome and nome not in servicos:
+            servicos.append(nome)
+    return servicos
+
+
+# Nomes da lista-mestre que o portal/PDF escreve de outro jeito
+APELIDOS_SERVICOS = {
+    "CHATRFB - Todos os serviços disponíveis no canal de atendimento": ["CHAT RFB e Receita Atende"],
+}
+
+
+def faltantes_da_lista(lista: list[str], servicos_referencia=SERVICOS_MESTRE) -> list[str]:
+    """Serviços da lista-mestre que não estão na lista: mesmo casamento do modal (um nome contém o
+    outro) e, se não casar, o casamento tolerante do PDF (nomes com redação um pouco diferente)."""
+    ext_norm = [normalizar_texto(s) for s in lista]
+    texto_norm = normalizar_para_match(" ".join(lista))
+    chave = tuple(servicos_referencia)
+    ambiguos, supersets = _servicos_ambiguos(chave), _mapa_supersets(chave)
+    faltantes = []
+    for s in servicos_referencia:
+        s_norm = normalizar_texto(s)
+        if any(s_norm in e or e in s_norm for e in ext_norm):
+            continue
+        if any(normalizar_texto(a) in e for a in APELIDOS_SERVICOS.get(s, []) for e in ext_norm):
+            continue
+        if _servico_presente(s, texto_norm, ambiguos, supersets):
+            continue
+        faltantes.append(s)
+    return faltantes
+
+
+def auditar_pdf(texto: str) -> tuple[str, str]:
+    """Auditoria da fase Ativa no aplogin: "todos os serviços" → lista com "Cód." → lista-mestre."""
+    if texto_indica_todos_servicos(texto):
+        return "Todos os serviços", "Nenhum"
+    lista = servicos_do_pdf(texto)
+    if lista:
+        faltantes = faltantes_da_lista(lista)
+        return "\n".join(lista), ("\n".join(faltantes) if faltantes else "Nenhum")
+    return auditar_servicos([], texto, SERVICOS_MESTRE)
+
+
+# ── aplogin: uma linha por CNPJ + certificado com todas as Ativas ─────────────
+
+def _data_validade(validade: str):
+    try:
+        return datetime.strptime((validade or "").strip(), "%d/%m/%Y")
+    except ValueError:
+        return datetime.min
+
+
+def consolidar_ativas(linhas: list[dict], nomes: list[str], certificado_sessao: str, certificados_id,
+                      agora_iso: str, origem: str) -> tuple[dict, int]:
+    """Junta as Ativas de um CNPJ numa linha só:
+        validade          a mais longa (chave da linha)
+        serviços          de todas as Ativas, sem repetir ("todos os serviços" em qualquer uma = todos)
+        faltantes         lista-mestre menos os serviços juntados
+        data_procuracao   a mais recente
+        nome_empresa      o da Ativa de validade mais longa
+    Retorna (linha, índice da Ativa de validade mais longa)."""
+    idx = max(range(len(linhas)), key=lambda i: (_data_validade(linhas[i]["validade"]),
+                                                 linhas[i].get("data_procuracao") or ""))
+    base = linhas[idx]
+    todos = any(l.get("todos_servicos") for l in linhas)
+    servicos: list[str] = []
+    if not todos:
+        for l in linhas:
+            for s in l.get("servicos") or []:
+                if s not in servicos:
+                    servicos.append(s)
+    datas = [l.get("data_procuracao") for l in linhas if l.get("data_procuracao")]
+    linha = {
+        **base,
+        "certificado_sessao": certificado_sessao,
+        "certificados_id": certificados_id if certificados_id is not None else base.get("certificados_id"),
+        "nome_empresa": nomes[idx] if idx < len(nomes) and nomes[idx] else base.get("nome_empresa"),
+        "status_procuracao": "Ativa",
+        "todos_servicos": todos,
+        "servicos": ["TODOS"] if todos else servicos,
+        "servicos_faltantes": [] if todos else faltantes_da_lista(servicos),
+        "dados_cancelamento": None,
+        "data_procuracao": max(datas) if datas else None,
+        "atualizado_em": agora_iso,
+        "origem": origem,
+    }
+    return linha, idx

@@ -207,11 +207,14 @@ def chave(cnpj: str, sessao: str, validade: str) -> str:
     return f"{cnpj}|{sessao}|{validade}"
 
 
-def marcar_processado(modo: str, cnpj: str, sessao: str, validade: str, status: str, situacao_servicos: str):
+def marcar_processado(modo: str, cnpj: str, sessao: str, validade: str, status: str, situacao_servicos: str,
+                      dados: dict | None = None):
+    """dados: o que foi lido da procuração (nome, serviços, data...). As Ativas precisam disso para
+    montar a linha consolidada do CNPJ sem abrir de novo o PDF de cada uma."""
     with _lock:
         c = cache(modo)
         c[chave(cnpj, sessao, validade)] = {"status": status, "situacao_servicos": situacao_servicos,
-                                            "processado_em": agora_iso()}
+                                            "processado_em": agora_iso(), **({"dados": dados} if dados else {})}
         _gravar_json(_arquivo_cache(modo), c)
 
 

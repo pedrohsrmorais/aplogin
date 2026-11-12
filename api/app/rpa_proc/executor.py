@@ -17,7 +17,20 @@ também é processado.
 Modos:
   simulacao  NÃO grava no banco e NÃO clica em Validar. Compara cada linha com o banco e
              registra o que faria (inseriria / atualizaria campos / igual ao banco).
-  producao   grava (upsert em cnpj_certificados). Validar "Em Análise" só se ligado.
+  producao   grava em cnpj_certificados. Validar "Em Análise" só se ligado.
+
+O que vai para o banco (regra do aplogin):
+  Em Análise          NÃO grava. Com "Validar" ligado (produção, só CNPJ) clica em Validar no
+                      portal; ela vira Ativa e entra na leitura da fase Ativa.
+  Expirada/Cancelada  só ATUALIZA a linha que já existe (mesma chave CNPJ + certificado + validade);
+                      nunca insere. Duas na mesma chave: vale a de data de procuração mais recente.
+  Ativa               UMA linha por CNPJ + certificado: validade = a mais longa entre as Ativas,
+                      serviços = todos os serviços de todas as Ativas (sem repetir), data = a mais
+                      recente. As outras Ativas do CNPJ não são gravadas (as linhas que já existem
+                      ficam como estão). Se alguma Ativa do CNPJ tiver leitura incompleta, o CNPJ não
+                      é gravado nesta execução.
+  Serviços do PDF     lidos pela lista "Nome Cód.00000" do PDF (nomes do portal, inclusive fora da
+                      lista-mestre); sem essa lista, regra da lista-mestre.
              Toda gravação passa pelo diário de desfazer (diario.py): a linha como estava ANTES
              vai para o disco antes de gravar. Sem conseguir ler o "antes", não grava.
              Linha IGUAL ao banco não é gravada: atualizado_em e origem (APLOGIN) só mudam
@@ -80,7 +93,7 @@ class Execucao:
             "atual": None,
             "contagem": {"itens_vistos": 0, "processados": 0, "pulados_cache": 0, "gravados": 0,
                          "inseriria": 0, "atualizaria": 0, "igual": 0, "sem_comparacao": 0, "validados": 0,
-                         "erros": 0},
+                         "nao_existe": 0, "consolidadas": 0, "incompletas": 0, "erros": 0},
         }
 
     # ── utilidades ───────────────────────────────────────────────────────────
@@ -272,6 +285,8 @@ class Execucao:
         c = cache.get(registro.chave(cnpj, sessao, validade))
         if not c or not regras.extracao_completa(c.get("situacao_servicos")):
             return True
+        if status == "Ativa" and not (c.get("dados") or {}).get("linha"):
+            return True          # a linha consolidada precisa do que foi lido (cache antigo não tem)
         return bool(status) and c.get("status") != status
 
     # ── fases ────────────────────────────────────────────────────────────────
@@ -316,30 +331,47 @@ class Execucao:
                     certificado=cert["nome"], fase=fase)
 
     async def fase_leitura(self, ctx, page, cert, sessao, cert_id, fase):
-        """Expirada / Cancelada / Ativa: lista estável — filtra, 100/página, linha a linha, avança."""
+        """Expirada / Cancelada / Ativa: lista estável — filtra, 100/página, linha a linha, avança.
+        Na Ativa, junta as procurações por CNPJ e grava a linha consolidada no fim da fase."""
         total = await self.filtrar(page, cert, fase)
         if not total:
             return
         sc = portal.escopo(page)
         pagina, vistos = 1, set()
+        ativas: dict[str, list[dict]] = {}
+        usadas: dict[tuple, str] = {}          # chave → data da procuração usada (Expirada/Cancelada)
         while True:
             await portal.checar_pagina(page)
             n = await portal.linhas(sc).count()
             for i in range(n):
                 self.checar_parada()
                 row = portal.linhas(sc).nth(i)
-                vistos.add(await portal.chave_da_linha(row))
-                await self.item(ctx, page, row, cert, sessao, cert_id, fase)
+                chave = await portal.chave_da_linha(row)
+                if chave in vistos:
+                    continue                        # a tabela mudou de ordem: não lê a mesma duas vezes
+                vistos.add(chave)
+                proc = await self.ler_procuracao(ctx, page, row, cert, sessao, cert_id, fase)
+                if proc is None:
+                    continue
+                if fase == "Ativa":
+                    ativas.setdefault(proc["cnpj"], []).append(proc)
+                else:
+                    await self.gravar_expirada_cancelada(proc, cert, sessao, usadas)
             if await self.proxima_pagina(page, sc, cert, fase, pagina):
                 pagina += 1
                 self.ev(f"{cert['nome']} [{fase}]: página {pagina}.", certificado=cert["nome"], fase=fase)
                 continue
             break
         self.conferir_paginacao(cert, fase, total, vistos)
+        if fase == "Ativa":
+            for cnpj, procs in ativas.items():
+                self.checar_parada()
+                await self.gravar_ativas(cnpj, procs, cert, sessao, cert_id)
 
     async def fase_em_analise(self, ctx, page, cert, sessao, cert_id):
         """Lista MUTÁVEL (validar um CNPJ o tira da lista; CPF fica). Igual ao RPA: conjunto
-        'handled' de (documento, validade) em vez de índice fixo. Validar SÓ CNPJ, NUNCA CPF."""
+        'handled' de (documento, validade) em vez de índice fixo. Validar SÓ CNPJ, NUNCA CPF.
+        Em Análise não é gravada no banco: depois de validada vira Ativa e é gravada na fase Ativa."""
         total = await self.filtrar(page, cert, "Em Análise")
         if not total:
             return
@@ -364,20 +396,22 @@ class Execucao:
                 break
             idx, chave = alvo
             tratados.add(chave)
-            r = await self.item(ctx, page, portal.linhas(sc).nth(idx), cert, sessao, cert_id, "Em Análise")
-            if r is None:
+            proc = await self.ler_procuracao(ctx, page, portal.linhas(sc).nth(idx), cert, sessao, cert_id,
+                                             "Em Análise")
+            if proc is None:
                 continue
-            await self.validar_item(page, sc, idx, chave, r, cert, sessao, cert_id)
+            self.registrar_em_analise(proc, cert, sessao)
+            await self.validar_item(page, sc, idx, chave, proc, cert)
         if it >= max_iter:
             self.ev(f"{cert['nome']} [Em Análise]: limite de iterações atingido (guarda anti-loop).",
                     nivel="aviso", certificado=cert["nome"], fase="Em Análise")
         self.conferir_paginacao(cert, "Em Análise", total, tratados)
 
-    async def validar_item(self, page, sc, idx, chave, r, cert, sessao, cert_id):
-        documento, validade = r["documento"], r["validade"]
+    async def validar_item(self, page, sc, idx, chave, proc, cert):
+        documento, validade = proc["documento"], proc["validade"]
         base = dict(certificado=cert["nome"], fase="Em Análise", documento=documento, validade=validade)
         if not regras._eh_cnpj(documento):
-            self.ev(f"{documento} é CPF — extraído mas NÃO validado (regra de negócio).", tipo="validacao", **base)
+            self.ev(f"{documento} é CPF — NÃO validado (regra de negócio).", tipo="validacao", **base)
             return
         if self.modo != "producao":
             self.ev(f"SIMULAÇÃO: validaria {documento} no portal (Em Análise → Ativa).", nivel="simulacao",
@@ -385,10 +419,6 @@ class Execucao:
             return
         if not self.validar:
             self.ev(f"{documento}: 'Validar Em Análise' desligado — não clicou em Validar.", tipo="validacao", **base)
-            return
-        if not r.get("gravado"):
-            self.ev(f"ABORTANDO VALIDAÇÃO de {documento}: o registro não foi gravado no banco.", nivel="erro",
-                    tipo="validacao", **base)
             return
         row = portal.linhas(sc).nth(idx)
         if await portal.chave_da_linha(row) != chave:       # o DOM recicla linhas: confere antes de clicar
@@ -403,29 +433,14 @@ class Execucao:
         await confirmar.click()
         await portal.pausa(3)
         self.conta("validados")
-        self.ev(f"VALIDADO no portal: {documento} (Em Análise → Ativa).", nivel="acao", tipo="validacao", **base)
-        agora = registro.agora_iso()
-        cnpj = _so_digitos(documento)
-        try:
-            chave = (cnpj, sessao, validade)
-            atual = await asyncio.to_thread(self.banco.ler, *chave)
-            await self.gravar_com_diario(
-                "status", chave, atual, {"status_procuracao": "Ativa", "atualizado_em": agora, "origem": self.origem_db},
-                lambda: self.banco.atualizar_status(cnpj, sessao, validade, "Ativa", cert_id, agora, self.origem_db),
-                documento, (atual or {}).get("nome_empresa"))
-            logger.info(f"[{self.id}] banco UPDATE status=Ativa ok ({cnpj}, {sessao}, {validade})")
-            self.ev(f"Banco: status de {documento} atualizado para Ativa.", nivel="acao", tipo="banco", **base)
-        except Exception as e:
-            logger.exception(f"[{self.id}] banco UPDATE status=Ativa FALHOU ({cnpj}, {sessao}, {validade})")
-            self.conta("erros")
-            self.ev(f"Banco: falha ao atualizar o status de {documento} para Ativa: {e}", nivel="erro",
-                    tipo="banco", **base)
-        registro.marcar_processado(self.modo, cnpj, sessao, validade, "Ativa", r["situacao_servicos"])
+        self.ev(f"VALIDADO no portal: {documento} (Em Análise → Ativa). Entra no banco quando a fase Ativa "
+                f"for lida.", nivel="acao", tipo="validacao", **base)
 
-    # ── um item (uma procuração) ─────────────────────────────────────────────
+    # ── leitura de uma procuração ────────────────────────────────────────────
 
-    async def item(self, ctx, page, row, cert, sessao, cert_id, fase) -> dict | None:
-        """Extrai, monta a linha do banco e grava (produção) ou compara (simulação)."""
+    async def ler_procuracao(self, ctx, page, row, cert, sessao, cert_id, fase) -> dict | None:
+        """Lê a procuração (modal ou PDF) e monta a linha que ela daria no banco. Item em dia no
+        cache volta com o que foi lido antes (sem abrir de novo). None = não deu para ler."""
         self.conta("itens_vistos")
         try:
             linha_portal = await portal.dados_da_linha(row)
@@ -441,11 +456,14 @@ class Execucao:
             self.conta("erros")
             self.ev(f"[{fase}] linha sem CNPJ/CPF reconhecível: {linha_portal['texto'][:120]}", nivel="aviso", **base)
             return None
-        if not self.pendente(registro.cache(self.modo), cnpj, sessao, validade, fase):
+        proc = {"documento": documento, "cnpj": cnpj, "nome": nome, "validade": validade, "fase": fase,
+                "base": base, "cache": False}
+        cache = registro.cache(self.modo)
+        if not self.pendente(cache, cnpj, sessao, validade, fase):
             self.conta("pulados_cache")
-            return {"documento": documento, "validade": validade, "gravado": True, "cache": True,
-                    "situacao_servicos": registro.cache(self.modo)[registro.chave(cnpj, sessao, validade)]
-                    .get("situacao_servicos")}
+            c = cache[registro.chave(cnpj, sessao, validade)]
+            return {**proc, **(c.get("dados") or {}), "cache": True, "situacao": c.get("situacao_servicos"),
+                    "metodo": "cache"}
 
         inicio_item = time.monotonic()
         logger.debug(f"[{self.id}] [{fase}] item: {nome} ({documento}) val. {validade}")
@@ -470,14 +488,20 @@ class Execucao:
             logger.exception(f"[{self.id}] [{fase}] {documento}: falha ao abrir o documento", extra={"anexo": anexo})
             self.ev(f"[{fase}] {nome} ({documento}): falha ao abrir o documento — {e}", nivel="erro", **base,
                     dados={"anexo": anexo} if anexo else None)
+            if fase == "Ativa":
+                proc.update({"situacao": "Extração incompleta", "falhou": True, "linha": None})
+                return proc                     # o CNPJ não é consolidado sem esta Ativa
             try:
                 await page.keyboard.press("Escape")
             except Exception:
                 pass
             return None
 
-        # Regras de negócio (portadas sem alteração)
-        situacao, faltantes = regras.auditar_servicos(lista, texto, regras.SERVICOS_MESTRE)
+        # Regras de negócio
+        if fase == "Ativa":
+            situacao, faltantes = regras.auditar_pdf(texto)
+        else:
+            situacao, faltantes = regras.auditar_servicos(lista, texto, regras.SERVICOS_MESTRE)
         dados_cancel = regras._extrair_secao_cancelamento(texto) if fase in ("Cancelada", "Expirada") else ""
         data_proc = (regras._extrair_inicio_vigencia(texto) if fase == "Em Análise"
                      else regras._extrair_data_rodape(texto))
@@ -488,8 +512,99 @@ class Execucao:
             "Data_Procuracao": data_proc.isoformat() if data_proc else "",
         }
         linha = regras.montar_linha(reg, sessao, cert_id, registro.agora_iso(), self.origem_db)
+        logger.debug(f"[{self.id}] [{fase}] {documento}: {metodo}, situação '{situacao.splitlines()[0][:40] if situacao else ''}', "
+                     f"data {reg['Data_Procuracao'] or '—'}, {time.monotonic() - inicio_item:.1f}s")
+        return {**proc, "metodo": metodo, "situacao": situacao, "faltantes": faltantes,
+                "dados_cancelamento": dados_cancel, "data_procuracao": reg["Data_Procuracao"], "linha": linha}
 
-        # Banco: ler o que existe (comparação / proteção)
+    def _guardar_no_cache(self, proc: dict, sessao: str):
+        if proc.get("cache") or not proc.get("linha"):
+            return
+        registro.marcar_processado(self.modo, proc["cnpj"], sessao, proc["validade"], proc["fase"],
+                                   proc["situacao"], dados={
+                                       "nome": proc["nome"], "linha": proc["linha"], "faltantes": proc.get("faltantes"),
+                                       "data_procuracao": proc.get("data_procuracao"),
+                                       "dados_cancelamento": proc.get("dados_cancelamento")})
+
+    def _resultado(self, proc: dict, cert: dict, sessao: str, **campos):
+        registro.resultado(self.id, {
+            "ts": registro.agora_iso(), "certificado": cert["nome"], "certificado_sessao": sessao,
+            "fase": proc["fase"], "documento": proc["documento"], "nome": proc["nome"], "validade": proc["validade"],
+            "metodo": proc.get("metodo"), "situacao_servicos": proc.get("situacao") or "",
+            "servicos_faltantes": proc.get("faltantes"), "dados_cancelamento": proc.get("dados_cancelamento"),
+            "data_procuracao": proc.get("data_procuracao"), "modo": self.modo, "linha": None, "acao": "nao_grava",
+            "diferencas": {}, "gravado": False, "erro": None, **campos})
+
+    # ── o que vai para o banco ───────────────────────────────────────────────
+
+    def registrar_em_analise(self, proc: dict, cert: dict, sessao: str):
+        """Em Análise não é gravada: só fica nos resultados (e no cache)."""
+        if proc.get("cache"):
+            return
+        self.conta("processados")
+        self._guardar_no_cache(proc, sessao)
+        self.ev(f"[Em Análise] {proc['nome']} ({proc['documento']}) val. {proc['validade']} — não gravada "
+                f"(Em Análise só entra no banco depois de validada, como Ativa).", tipo="item", **proc["base"])
+        self._resultado(proc, cert, sessao, texto_banco="não grava (Em Análise)")
+
+    async def gravar_expirada_cancelada(self, proc: dict, cert: dict, sessao: str, usadas: dict):
+        """Só atualiza a linha que já existe; nunca insere. Duas na mesma chave: vale a mais recente."""
+        if proc.get("cache"):
+            return
+        chave = (proc["cnpj"], sessao, proc["validade"])
+        data = proc.get("data_procuracao") or ""
+        if chave in usadas and usadas[chave] >= data:
+            self.conta("processados")
+            self._guardar_no_cache(proc, sessao)
+            msg = f"outra procuração com a mesma validade e data mais recente ({usadas[chave]}) já foi usada"
+            self.ev(f"[{proc['fase']}] {proc['nome']} ({proc['documento']}) val. {proc['validade']} — {msg}.",
+                    tipo="item", **proc["base"])
+            self._resultado(proc, cert, sessao, texto_banco=f"não grava: {msg}")
+            return
+        usadas[chave] = data
+        await self.gravar(proc, proc["linha"], cert, sessao, so_atualiza=True)
+
+    async def gravar_ativas(self, cnpj: str, procs: list[dict], cert: dict, sessao: str, cert_id):
+        """Uma linha por CNPJ + certificado com todas as Ativas: validade mais longa, serviços de
+        todas, data mais recente."""
+        base = dict(procs[0]["base"])
+        incompletas = [p for p in procs if not regras.extracao_completa(p.get("situacao")) or not p.get("linha")]
+        for p in procs:
+            if p not in incompletas:
+                self._guardar_no_cache(p, sessao)
+            if not p.get("cache"):
+                self.conta("processados")
+                self._resultado(p, cert, sessao, acao="lida", texto_banco=(
+                    "leitura incompleta" if p in incompletas else
+                    "lida — entra na linha consolidada do CNPJ" if len(procs) > 1 else "lida"))
+        if incompletas:
+            self.conta("incompletas")
+            msg = (f"{procs[0]['nome']} ({procs[0]['documento']}): {len(incompletas)} de {len(procs)} Ativa(s) "
+                   f"com leitura incompleta — CNPJ NÃO gravado nesta execução (fica para a próxima).")
+            self.ev(f"[Ativa] {msg}", nivel="aviso", tipo="item", **base)
+            return
+        linha, origem = regras.consolidar_ativas([p["linha"] for p in procs], [p["nome"] for p in procs],
+                                                 sessao, cert_id, registro.agora_iso(), self.origem_db)
+        if len(procs) > 1:
+            self.conta("consolidadas")
+        consolidada = {**procs[origem], "validade": linha["validade"], "data_procuracao": linha["data_procuracao"],
+                       "nome": linha["nome_empresa"], "cache": False, "metodo": "consolidada" if len(procs) > 1 else
+                       procs[origem].get("metodo"),
+                       "situacao": "Todos os serviços" if linha["todos_servicos"] else "\n".join(linha["servicos"]),
+                       "faltantes": "\n".join(linha["servicos_faltantes"]) or "Nenhum",
+                       "base": {**base, "validade": linha["validade"]}}
+        consolidado_de = [{"validade": p["validade"], "data_procuracao": p["linha"].get("data_procuracao"),
+                           "servicos": "TODOS" if p["linha"]["todos_servicos"] else len(p["linha"]["servicos"]),
+                           "do_cache": p.get("cache")} for p in procs]
+        await self.gravar(consolidada, linha, cert, sessao, so_atualiza=False, consolidado_de=consolidado_de,
+                          contar=False)
+
+    async def gravar(self, proc: dict, linha: dict, cert: dict, sessao: str, so_atualiza: bool,
+                     consolidado_de: list | None = None, contar: bool = True):
+        """Compara com o banco e grava (produção) ou registra o que faria (simulação).
+        so_atualiza: Expirada/Cancelada — se a linha não existe, não insere."""
+        documento, validade, nome, fase = proc["documento"], linha["validade"], proc["nome"], proc["fase"]
+        base = proc["base"]
         atual, erro_leitura = None, None
         if self.banco:
             t0 = time.monotonic()
@@ -500,6 +615,7 @@ class Execucao:
             except Exception as e:
                 erro_leitura = str(e)
                 logger.exception(f"[{self.id}] banco SELECT falhou ({linha['cnpj']}, {sessao}, {validade})")
+        situacao = proc.get("situacao") or ""
         protegido = False
         if (self.proteger and atual and situacao.strip() in regras.SITUACOES_INCOMPLETAS
                 and (atual.get("todos_servicos") or atual.get("servicos"))):
@@ -513,13 +629,17 @@ class Execucao:
             acao = "desconhecido"
         if not self.banco:
             acao = "sem_banco"
+        if so_atualiza and acao == "inserir":
+            acao = "nao_existe"
 
         resumo_serv = ("Todos os serviços" if linha["todos_servicos"] else
                        situacao.strip() if situacao.strip() in regras.SITUACOES_INCOMPLETAS else
                        f"{len(linha['servicos'])} serviço(s), {len(linha['servicos_faltantes'])} faltante(s)")
         gravado, erro_gravar = False, None
         sem_mudanca = self.modo == "producao" and acao == "igual"
-        if sem_mudanca:
+        if acao == "nao_existe":
+            self.conta("nao_existe")
+        elif sem_mudanca:
             # Nada a mudar: não grava (não troca atualizado_em nem marca a origem como APLOGIN)
             self.conta("igual")
             logger.debug(f"[{self.id}] ({linha['cnpj']}, {sessao}, {validade}) igual ao banco — nada gravado")
@@ -543,14 +663,18 @@ class Execucao:
         else:
             self.conta({"inserir": "inseriria", "atualizar": "atualizaria", "igual": "igual"}.get(acao, "sem_comparacao"))
 
-        self.conta("processados")
-        # Cache: só o que ficou registrado (produção = gravado; simulação = processado)
-        if gravado or sem_mudanca or self.modo != "producao":
-            registro.marcar_processado(self.modo, linha["cnpj"], sessao, validade, fase, situacao)
+        if contar:
+            self.conta("processados")
+        # Cache: só o que ficou registrado (produção = gravado ou já igual; simulação = processado)
+        if fase != "Ativa" and (gravado or sem_mudanca or acao == "nao_existe" or self.modo != "producao"):
+            self._guardar_no_cache(proc, sessao)
 
         texto_acao = {"inserir": "linha NOVA", "atualizar": f"atualiza {', '.join(dif)}", "igual": "igual ao banco",
-                      "desconhecido": f"não deu para ler o banco antes ({erro_leitura})", "sem_banco": "?"}[acao]
-        if sem_mudanca:
+                      "desconhecido": f"não deu para ler o banco antes ({erro_leitura})", "sem_banco": "?",
+                      "nao_existe": "não existe no banco"}[acao]
+        if acao == "nao_existe":
+            msg, nivel = f"{fase}: não existe no banco — nada gravado (Expirada/Cancelada só atualizam)", "info"
+        elif sem_mudanca:
             msg, nivel = "igual ao banco — nada gravado", "info"
         elif self.modo == "producao":
             msg = (f"GRAVADO ({texto_acao})" if gravado else f"FALHA AO GRAVAR: {erro_gravar}")
@@ -561,19 +685,21 @@ class Execucao:
                    "desconhecido": f"SIMULAÇÃO: não deu para ler o banco ({erro_leitura})",
                    "sem_banco": "SIMULAÇÃO: gravaria (sem banco configurado para comparar)"}[acao]
             nivel = "simulacao"
-        self.ev(f"[{fase}] {nome} ({documento}) val. {validade} — {resumo_serv} — {msg}"
+        prefixo = (f"[Ativa] {nome} ({documento}): LINHA CONSOLIDADA de {len(consolidado_de)} Ativas → "
+                   if consolidado_de and len(consolidado_de) > 1 else f"[{fase}] {nome} ({documento}) ")
+        self.ev(f"{prefixo}val. {validade} — {resumo_serv} — {msg}"
                 + (" — serviços do banco PRESERVADOS (extração atual incompleta)" if protegido else ""),
                 nivel=nivel, tipo="item", **base, dados={"diferencas": dif} if dif else None)
-        logger.debug(f"[{self.id}] [{fase}] {documento}: {metodo}, situação '{situacao.splitlines()[0][:40] if situacao else ''}', "
-                     f"data {reg['Data_Procuracao'] or '—'}, ação {acao}, {time.monotonic() - inicio_item:.1f}s")
+        texto_banco = (msg if acao == "nao_existe" else "igual ao banco (nada gravado)" if sem_mudanca else None)
         registro.resultado(self.id, {
-            "ts": registro.agora_iso(), "certificado": cert["nome"], "certificado_sessao": sessao, "fase": fase,
-            "documento": documento, "nome": nome, "validade": validade, "metodo": metodo,
-            "situacao_servicos": situacao, "servicos_faltantes": faltantes, "dados_cancelamento": dados_cancel,
-            "data_procuracao": reg["Data_Procuracao"], "linha": linha, "acao": acao, "diferencas": dif,
+            "ts": registro.agora_iso(), "certificado": cert["nome"], "certificado_sessao": sessao,
+            "fase": "Ativa (consolidada)" if consolidado_de and len(consolidado_de) > 1 else fase,
+            "documento": documento, "nome": nome, "validade": validade, "metodo": proc.get("metodo"),
+            "situacao_servicos": situacao, "servicos_faltantes": proc.get("faltantes"),
+            "dados_cancelamento": proc.get("dados_cancelamento"),
+            "data_procuracao": linha.get("data_procuracao"), "linha": linha, "acao": acao, "diferencas": dif,
             "antes": atual, "banco_lido": bool(self.banco) and not erro_leitura,
             "protegido": protegido, "modo": self.modo, "gravado": gravado, "erro": erro_gravar,
-            "sem_mudanca": sem_mudanca,
+            "sem_mudanca": sem_mudanca, "so_atualiza": so_atualiza, "texto_banco": texto_banco,
+            **({"consolidado_de": consolidado_de} if consolidado_de else {}),
         })
-        return {"documento": documento, "validade": validade, "gravado": gravado or sem_mudanca,
-                "situacao_servicos": situacao}

@@ -568,7 +568,10 @@ class PaginaRpaProc:
                         r["situacao_servicos"] if r["situacao_servicos"].strip() in
                         ("Extração incompleta", "Extração parcial via texto") else
                         f"{len(linha.get('servicos') or [])} serviço(s) · faltam {len(linha.get('servicos_faltantes') or [])}")
-                if r.get("sem_mudanca"):
+                if r.get("texto_banco"):
+                    acao = ("" if r["modo"] == "producao" or r["acao"] in ("lida", "nao_grava", "nao_existe")
+                            else "SIMULAÇÃO: ") + r["texto_banco"]
+                elif r.get("sem_mudanca"):
                     acao = "igual ao banco (nada gravado)"
                 elif r["modo"] == "producao":
                     acao = ("GRAVADO" if r["gravado"] else f"FALHOU: {r.get('erro')}") + \
@@ -998,7 +1001,7 @@ class PaginaRpaProc:
 
 # ── Diálogos de prévia ────────────────────────────────────────────────────────
 
-_ROTULO_GRAVAR = {"gravar": "VAI GRAVAR", "conflito": "CONFLITO (mudou no banco)", "igual": "igual ao banco: nada a fazer",
+_ROTULO_GRAVAR = {"nao_existe": "não existe no banco: não insere", "gravar": "VAI GRAVAR", "conflito": "CONFLITO (mudou no banco)", "igual": "igual ao banco: nada a fazer",
                   "ja_gravado": "já gravado antes", "sem_linha": "sem linha", "invalido": "item inválido",
                   "erro": "erro", "gravado": "gravado"}
 _ROTULO_DESFAZER = {"restaurar": "VAI VOLTAR ao que era", "apagar": "VAI APAGAR (foi inserida)",

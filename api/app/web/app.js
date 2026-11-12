@@ -540,7 +540,7 @@ async function carregarResultados(id) {
     acoes[r.acao] = (acoes[r.acao] || 0) + 1;
     const l = r.linha || {}, inc = ["Extração incompleta", "Extração parcial via texto"].includes((r.situacao_servicos || "").trim());
     const serv = l.todos_servicos ? "Todos os serviços" : inc ? r.situacao_servicos : `${(l.servicos || []).length} serviço(s) · faltam ${(l.servicos_faltantes || []).length}`;
-    let acao = r.sem_mudanca ? "igual ao banco (nada gravado)" : r.modo === "producao"
+    let acao = r.texto_banco ? r.texto_banco : r.sem_mudanca ? "igual ao banco (nada gravado)" : r.modo === "producao"
       ? (r.gravado ? "GRAVADO" : `FALHOU: ${r.erro}`) + ({ inserir: " (linha nova)", atualizar: ` (mudou ${Object.keys(r.diferencas || {}).join(", ")})`, igual: " (já estava igual)" }[r.acao] || "")
       : ({ inserir: "inseriria (linha nova)", atualizar: `atualizaria ${Object.keys(r.diferencas || {}).join(", ")}`, igual: "igual ao banco", sem_banco: "gravaria (sem banco p/ comparar)" }[r.acao] || r.acao);
     if (r.protegido) acao += " · serviços preservados";
@@ -577,7 +577,7 @@ $("#sel-todos-res").addEventListener("change", (ev) => {
 });
 
 // ── Simulação → banco ("ok, então faça isso") ────────────────────────────────
-const ROTULO_GRAVAR = { gravar: "VAI GRAVAR", conflito: "CONFLITO (mudou no banco)", igual: "igual ao banco: nada a fazer",
+const ROTULO_GRAVAR = { nao_existe: "não existe no banco: não insere", gravar: "VAI GRAVAR", conflito: "CONFLITO (mudou no banco)", igual: "igual ao banco: nada a fazer",
   ja_gravado: "já gravado antes", sem_linha: "sem linha", invalido: "item inválido", erro: "erro", gravado: "gravado" };
 const fmtValor = (v) => JSON.stringify(v ?? null);
 $("#btn-res-gravar").addEventListener("click", async () => {

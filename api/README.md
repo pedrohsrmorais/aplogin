@@ -81,6 +81,20 @@ PyAutoGUI e sem tela (Chromium headless no Docker). Para cada certificado, na ab
 - **Cache:** igual ao `cnpj_ja_processado` do robô. Um item já extraído por completo, com o mesmo
   status, é pulado. Extração incompleta sempre é re-tentada.
 
+**O que vai para o banco** (regra do aplogin; o robô antigo gravava uma linha por procuração de qualquer situação)
+
+| Situação no portal | O que o aplogin grava |
+|---|---|
+| Em Análise | **Nada.** Com "Validar Em Análise" ligado (produção, só CNPJ), clica em Validar; ela vira Ativa e entra na fase Ativa |
+| Expirada / Cancelada | **Só atualiza** a linha que já existe (mesma chave CNPJ + certificado + validade). Nunca insere. Duas na mesma chave: vale a de data mais recente |
+| Ativa | **Uma linha por CNPJ + certificado**: validade = a mais longa entre as Ativas, serviços = todos os serviços de todas as Ativas (sem repetir; "todos os serviços" em qualquer uma = todos), data = a mais recente, nome = o da Ativa de validade mais longa. As outras Ativas não são gravadas (linhas que já existem ficam como estão). Se alguma Ativa do CNPJ tiver leitura incompleta, o CNPJ não é gravado nesta execução |
+
+- **Serviços do PDF (Ativa):** cada serviço vem como "Nome Cód.00000". O aplogin lê essa lista como está no PDF,
+  com os nomes do portal e inclusive os que não estão na lista-mestre (ex.: PGDAS-D). Sem a lista, usa a lista-mestre.
+  `servicos_faltantes` = lista-mestre menos os serviços encontrados.
+- **Cache das Ativas:** guarda o que foi lido de cada procuração. Só as novas ou mudadas são abertas de novo, e a
+  linha consolidada é montada de novo a cada execução com o que está no portal.
+
 **Modos**
 - **Simulação (padrão):** não grava e não valida. Compara cada procuração com o banco e registra
   se *inseriria*, *atualizaria* (quais campos) ou se está *igual ao banco*.

@@ -76,5 +76,5 @@ def test_leitura_completa_passa_do_limite(mock, monkeypatch):
     assert len(docs) == TOTAL
     assert "11111111000111" in docs and "90024000000124" in docs     # primeiro item e último extra
     assert leitura.por_situacao["Expirada"] == {"total": 26, "lidos": 26}
-    assert leitura.por_situacao["Ativa"]["lidos"] == leitura.por_situacao["Ativa"]["total"] == 4
+    assert leitura.por_situacao["Ativa"]["lidos"] == leitura.por_situacao["Ativa"]["total"] == 5   # 2 da DELTA
     assert {r["situacao"] for r in leitura.recebidas} == {"Em Análise", "Ativa", "Expirada", "Cancelada"}

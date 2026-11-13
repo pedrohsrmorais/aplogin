@@ -31,6 +31,21 @@ Precisa de Python 3.10+ no PATH, só na máquina que gera o `.exe`.
 
 Só o `API_URL` vai para dentro do `.exe`. Quem copiar o `.exe` não consegue nada sem um usuário com acesso no apusers.
 
+## Publicar o `.exe` no botão "Download" da web
+
+Quem entra na interface web (`http://<IP da VM>:3068/`) com acesso ao aplogin vê o botão **Download** no topo e
+baixa o app dali, sem precisar receber o `.exe` por outro caminho.
+
+A API oferece o arquivo `desktop\entrega\receita_app.exe` **da máquina onde ela roda** (o `docker-compose.yml` monta
+essa pasta só para leitura). Então:
+
+- **Build na mesma máquina da API:** basta rodar o `build_exe.bat`. O `.exe` novo já sai para o Download, sem
+  reiniciar nada.
+- **Build em outra máquina:** copie o `receita_app.exe` para a pasta `desktop\entrega\` do aplogin na máquina da API.
+
+Sem o arquivo lá, o botão aparece desligado com o aviso "ainda não foi publicado". Cada download vai para o
+histórico da pessoa no apusers (ação `baixar_app`).
+
 ## Trocar a API sem gerar o `.exe` de novo
 
 O app procura a configuração nesta ordem (a última que existir vale):

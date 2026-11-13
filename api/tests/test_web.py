@@ -115,3 +115,39 @@ def test_sair(client):
     assert "vera@exemplo.test" in apusers("/_mock/estado")["logouts"]
     client.cookies.clear()
     assert client.get("/web/eu").status_code == 401
+
+
+def test_download_do_app_desktop(client):
+    from app import config
+
+    exe = config.APP_DESKTOP_DIR / config.APP_DESKTOP_ARQUIVO
+    exe.unlink(missing_ok=True)
+    client.cookies.clear()
+    # sem entrar: nada
+    assert client.get("/web/download/info").status_code == 401
+    assert client.get("/web/download/receita_app.exe").status_code == 401
+    # visualizador (o papel mais baixo) entra; sem o .exe publicado, o botão fica desligado
+    assert client.post("/web/entrar", json={"email": "vera@exemplo.test", "senha": "senha-vera"}).status_code == 200
+    assert client.get("/web/download/info").json() == {"ok": True, "disponivel": False, "arquivo": "receita_app.exe"}
+    r = client.get("/web/download/receita_app.exe")
+    assert r.status_code == 404 and r.json()["codigo"] == "app_indisponivel"
+    # publicado: info com tamanho e o download devolve o arquivo como anexo
+    conteudo = b"MZ" + b"\x00" * 2048
+    exe.write_bytes(conteudo)
+    info = client.get("/web/download/info").json()
+    assert info["disponivel"] and info["arquivo"] == "receita_app.exe" and info["tamanho"] == len(conteudo)
+    assert info["atualizado_em"]
+    r = client.get("/web/download/receita_app.exe")
+    assert r.status_code == 200 and r.content == conteudo
+    assert 'filename="receita_app.exe"' in r.headers["content-disposition"]
+    assert r.headers["cache-control"] == "no-store"
+    # o download vai para o histórico da pessoa no apusers
+    acesso.cliente().descarregar()
+    acoes = [e for e in apusers("/_mock/estado")["eventos"] if e.get("user_id") == "u-vera" and e.get("type") == "acao"]
+    assert any(e["name"] == "baixar_app" for e in acoes)
+    # nome fixo: nada da URL vira caminho no disco
+    assert client.get("/web/download/..%2Fweb_chave").status_code == 404
+    assert client.get("/web/download/outro.exe").status_code == 404
+    assert client.get("/").text.count('id="btn-download"') == 1
+    client.post("/web/sair")
+    client.cookies.clear()

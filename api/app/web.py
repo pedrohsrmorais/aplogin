@@ -8,6 +8,8 @@ Entrada com o login central (apusers): e-mail + senha, conferidos pelo apusers.
   POST /web/entrar   {email, senha}  → cookie de sessão (assinado, HttpOnly, SameSite=Strict)
   POST /web/sair                      → encerra a sessão (aqui e no apusers) e apaga o cookie
   GET  /web/eu                        → quem está logado + permissões (401 se ninguém)
+  GET  /web/download/info             → o app desktop está publicado? (nome, tamanho, data)
+  GET  /web/download/receita_app.exe  → baixa o app desktop (botão "Download")
   GET  /                              → a página (api/app/web/index.html)
 
 A sessão fica AQUI no servidor (DATA_DIR/web_sessoes.json): o cookie leva só um id aleatório assinado.
@@ -220,6 +222,50 @@ async def eu(request: Request):
     if not u:
         raise acesso.erro(401, "Não autenticado", "nao_autenticado")
     return {"ok": True, "usuario": u.publico(), "papeis": acesso.PAPEIS}
+
+
+# ── Download do app desktop ──────────────────────────────────────────────────
+# Quem entrou pela web (qualquer papel com acesso ao serviço) baixa o receita_app.exe. O arquivo vem de
+# config.APP_DESKTOP_DIR, com nome fixo: nada da URL vira caminho no disco. O .exe não leva segredo
+# nenhum (só o API_URL); sem usuário com acesso no apusers, ele não faz nada.
+
+async def _pessoa(request: Request) -> acesso.Usuario:
+    u = await usuario(request)
+    if not u:
+        raise acesso.erro(401, "Entre com o seu usuário (ou a sessão expirou: entre de novo).", "nao_autenticado")
+    if not u.pode("ver"):
+        raise acesso.erro(403, f"Seu papel ({u.papel}) não permite {acesso.DESCRICAO['ver']}.", "sem_permissao",
+                          papel=u.papel)
+    return u
+
+
+def _app_desktop() -> Path | None:
+    arquivo = config.APP_DESKTOP_DIR / config.APP_DESKTOP_ARQUIVO
+    return arquivo if arquivo.is_file() else None
+
+
+@router.get("/web/download/info")
+async def download_info(request: Request):
+    await _pessoa(request)
+    arquivo = _app_desktop()
+    if not arquivo:
+        return {"ok": True, "disponivel": False, "arquivo": config.APP_DESKTOP_ARQUIVO}
+    st = arquivo.stat()
+    return {"ok": True, "disponivel": True, "arquivo": arquivo.name, "tamanho": st.st_size,
+            "atualizado_em": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(st.st_mtime))}
+
+
+@router.get(f"/web/download/{config.APP_DESKTOP_ARQUIVO}", include_in_schema=False)
+async def download_app(request: Request):
+    u = await _pessoa(request)
+    arquivo = _app_desktop()
+    if not arquivo:
+        raise acesso.erro(404, "O app desktop ainda não foi publicado neste servidor. Avise o responsável pela API.",
+                          "app_indisponivel")
+    acesso.registrar_acao(u, "baixar_app", arquivo.name, tamanho=arquivo.stat().st_size)
+    logger.info(f"[web] {u.rotulo} baixou o app desktop ({arquivo.name})")
+    return FileResponse(arquivo, filename=arquivo.name, media_type="application/vnd.microsoft.portable-executable",
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/", include_in_schema=False)

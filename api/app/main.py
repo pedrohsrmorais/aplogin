@@ -42,7 +42,8 @@ logger = logging.getLogger("api")
 
 VERSAO   = "3.1.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
-RECURSOS = ["login", "multi_sessoes", "reservas", "usar_sessao", "logs", "aplogs", "web", "login_central"]
+RECURSOS = ["login", "multi_sessoes", "reservas", "usar_sessao", "logs", "aplogs", "web", "login_central",
+            "download_app"]
 
 
 # ── Ciclo de vida ─────────────────────────────────────────────────────────────

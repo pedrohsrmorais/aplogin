@@ -47,7 +47,7 @@ O painel do apusers mostra, por pessoa, o tempo em cada tela, as ações e "o qu
 
 | O quê | Quem manda | Como |
 |---|---|---|
-| **Ações** (`verificar_sessao`, `verificar_certificado`, `verificar_todas`, `logar_sessao`, `usar_sessao`, `devolver_sessao`, `liberar_sessao`, `apagar_login`, `ver_credenciais`) | **A própria API**, na rota que executou (só se deu certo) | Web e app ficam iguais, e ninguém deixa de registrar |
+| **Ações** (`verificar_sessao`, `verificar_certificado`, `verificar_todas`, `logar_sessao`, `usar_sessao`, `devolver_sessao`, `liberar_sessao`, `apagar_login`, `ver_credenciais`, `baixar_app`) | **A própria API**, na rota que executou (só se deu certo) | Web e app ficam iguais, e ninguém deixa de registrar |
 | **Tempo de tela** (páginas *Sessões*, *Reservas*, *Logs*) e **presença** (tela, "o que está fazendo", ativo/ocioso/saiu) | **O app e a web**, que são os únicos que sabem | `POST /api/atividade`, no formato do apusers; a API só põe o id da pessoa e repassa |
 
 - **Ocioso:** 5 min sem mexer no app/página (ou janela minimizada / aba escondida) para de contar tempo de tela.
@@ -65,6 +65,7 @@ O painel do apusers mostra, por pessoa, o tempo em cada tela, as ações e "o qu
 | GET  | `/api/eu` | app (Bearer) ou web | Usuário, papel e permissões |
 | POST | `/api/atividade` | app (Bearer) ou web | `{events: [...], presence: {screen, activity, status}}` (formato do apusers) |
 | POST | `/web/entrar` · `/web/sair` · GET `/web/eu` | web | Entrada da interface web (cookie) |
+| GET  | `/web/download/info` · `/web/download/receita_app.exe` | web (qualquer papel) | Botão **Download**: o app desktop está publicado? / baixa o `.exe` |
 
 Erros do login central vêm com `codigo` estável:
 - `credenciais_invalidas`, `acesso_restrito` (com `pedido`), `usuario_pendente`;
@@ -276,6 +277,9 @@ A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no D
   - o login (*Capturar sessão*), que precisa do Chrome com o certificado da máquina do usuário;
   - o *Usar sessão*.
 - **Fechado para a web:** reservas e credenciais, que entregam cookies, nunca aceitam a sessão web.
+- **Download:** botão no topo que baixa o app desktop (`receita_app.exe`) para quem entrou, qualquer papel. O arquivo
+  vem de `APP_DESKTOP_DIR`, que no Docker é a pasta `desktop\entrega` da máquina da API, montada só para leitura.
+  Sem o `.exe` lá, o botão fica desligado. Como publicar: `desktop/README.md`.
 
 Arquivos: `app/web.py` (entrada e sessão) e `app/web/` (`index.html`, `app.js`, `estilo.css`, sem build).
 

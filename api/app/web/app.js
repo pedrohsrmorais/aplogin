@@ -84,6 +84,7 @@ async function entrou(usuario) {
   $("#papel").title = `Permissões: ${usuario.permissoes.join(", ")}`;
   aplicarPermissoes();
   conferirApi();
+  conferirDownload();
   mostrar(E.pagina);
   abrirTela(E.pagina);
   enviarAtividade("ativo");
@@ -127,6 +128,38 @@ $("#form-cadastro").addEventListener("submit", async (ev) => {
     $("#cad-ok").classList.remove("escondido");
   } catch (e) { $("#cad-erro").textContent = `Sem conexão com a API: ${e.message}`; }
 });
+// ── Download do app desktop ──────────────────────────────────────────────────
+// O servidor diz se o receita_app.exe está publicado; sem ele o botão fica desligado, com o motivo.
+function fmtTamanho(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1).replace(".", ",")} MB` : `${Math.ceil(bytes / 1024)} KB`;
+}
+async function conferirDownload() {
+  const b = $("#btn-download");
+  b.disabled = true;
+  try {
+    const r = await fetch("/web/download/info", { credentials: "same-origin" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { b.title = d.error || `Erro ${r.status}`; return; }
+    if (!d.disponivel) {
+      b.title = "O app desktop ainda não foi publicado neste servidor. Avise o responsável pela API.";
+      return;
+    }
+    b.disabled = false;
+    b.title = `Baixar o app desktop (${d.arquivo}, ${fmtTamanho(d.tamanho)}, gerado em ${fmtData(d.atualizado_em)}). `
+      + "Precisa do Google Chrome na máquina; entre com o mesmo e-mail e senha.";
+  } catch { b.title = "Sem conexão com a API"; }
+}
+$("#btn-download").addEventListener("click", async () => {
+  // Confere a sessão antes: com a sessão vencida, o navegador abriria o JSON do erro no lugar do download.
+  const r = await fetch("/web/download/info", { credentials: "same-origin" }).catch(() => null);
+  if (!r) { status("Sem conexão com a API"); return; }
+  if (r.status === 401) { mostrarEntrada("Sua sessão expirou. Entre de novo."); return; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.disponivel) { conferirDownload(); status(d.error || "O app desktop não está disponível agora."); return; }
+  status(`Baixando o app desktop (${fmtTamanho(d.tamanho)})…`);
+  location.href = "/web/download/receita_app.exe";
+});
+
 $("#btn-sair").addEventListener("click", async () => {
   if (!confirm("Sair do sistema?")) return;
   fecharTela();

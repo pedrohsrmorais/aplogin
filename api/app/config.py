@@ -30,6 +30,11 @@ DATA_DIR         = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data")))
 SESSIONS_DIR     = DATA_DIR / "sessions"
 HTML_DIR         = DATA_DIR / "html"
 CERTIFICADOS_JSON = Path(os.getenv("CERTIFICADOS_JSON", str(BASE_DIR / "certificados.json")))
+# Pasta com o app desktop (receita_app.exe) que a web oferece no botão "Download". O build_exe.bat
+# gera em desktop/entrega; no Docker essa pasta entra montada (docker-compose.yml). Sem o .exe lá,
+# o botão aparece desligado.
+APP_DESKTOP_DIR     = Path(os.getenv("APP_DESKTOP_DIR", str(BASE_DIR.parent / "desktop" / "entrega")))
+APP_DESKTOP_ARQUIVO = "receita_app.exe"
 
 # ── Receita Federal ──────────────────────────────────────────────────────────
 # Portal principal: é o endereço que as automações recebem junto com a sessão reservada.

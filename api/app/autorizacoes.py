@@ -33,7 +33,7 @@ RE_DATA      = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 SITUACOES    = ("ativa", "expirada", "cancelada", "revogada", "pendente", "suspensa", "vencida", "inativa",
                 "em analise")
 
-ESPERA_TABELA_S = 20   # depois de clicar em "Recebidas"
+ESPERA_TABELA_S = 20   # depois de clicar em "Recebidas" (no mínimo; vale também config.ESPERA_INATIVA_S)
 ESPERA_PAGINA_S = 10   # depois de clicar em "próxima página"
 
 
@@ -204,11 +204,13 @@ async def _aba_recebidas(page):
     return None
 
 
-async def _aguardar_pagina(page) -> tuple[str, object]:
-    """Espera a página montar. Retorna ("ok", aba) | ("login", None) | ("sem_aba", None)."""
-    fim = time.monotonic() + config.NAV_TIMEOUT_S
+async def _aguardar_pagina(page, prazo: float) -> tuple[str, object]:
+    """Espera a página montar. Retorna ("ok", aba) | ("login", None) | ("sem_aba", None).
+    Passar pelo login não encerra a espera antes do prazo: o gov.br às vezes redireciona
+    para o login e volta sozinho para a página já logada."""
+    fim = max(time.monotonic() + config.NAV_TIMEOUT_S, prazo)
     while time.monotonic() < fim:
-        if eh_login(page.url):
+        if eh_login(page.url) and time.monotonic() >= prazo:
             return "login", None
         try:
             aba = await _aba_recebidas(page)
@@ -224,19 +226,25 @@ def _assinatura(dados: dict) -> str:
     return "\n".join("|".join(l) for l in dados["linhas"])
 
 
-async def _aguardar_tabela(page, antes: str) -> dict:
-    """Depois do clique em "Recebidas": espera a tabela trocar de conteúdo e estabilizar."""
+async def _aguardar_tabela(page, antes: str, prazo: float) -> dict:
+    """Depois do clique em "Recebidas": espera a tabela trazer algum CNPJ/CPF e estabilizar.
+    Tabela vazia (ou "nenhum registro", que a página mostra enquanto carrega) só é aceita
+    depois do prazo: até lá, continua esperando."""
     inicio = time.monotonic()
+    limite = max(inicio + ESPERA_TABELA_S, prazo)
     anterior = None
+    dados = {"cabecalho": [], "linhas": [], "vazio": False}
     while True:
-        dados = await page.evaluate(JS_EXTRAIR)
+        try:
+            dados = await page.evaluate(JS_EXTRAIR)
+        except Exception:
+            pass   # a página recarregou no meio da leitura: tenta de novo no próximo segundo
         assinatura = _assinatura(dados)
-        decorrido = time.monotonic() - inicio
-        trocou = assinatura != antes or decorrido > 5
-        pronto = dados["linhas"] or dados["vazio"]
-        if trocou and pronto and assinatura == anterior:
+        trocou = assinatura != antes or time.monotonic() - inicio > 5
+        tem_registro = bool(interpretar(dados["cabecalho"], dados["linhas"]))
+        if trocou and tem_registro and assinatura == anterior:
             return dados
-        if decorrido > ESPERA_TABELA_S:
+        if time.monotonic() > limite:
             return dados
         anterior = assinatura
         await asyncio.sleep(1)
@@ -251,7 +259,10 @@ def _titular(texto: str) -> str | None:
 
 
 async def ler_recebidas(page) -> Leitura:
-    """Abre a página de autorizações, entra em "Recebidas" e lê todas as páginas da tabela."""
+    """Abre a página de autorizações, entra em "Recebidas" e lê todas as páginas da tabela.
+    Só conclui que a sessão não serve (login / sem aba / tabela vazia) depois de insistir
+    por config.ESPERA_INATIVA_S: a página da Receita às vezes demora a montar."""
+    prazo = time.monotonic() + config.ESPERA_INATIVA_S
     try:
         await page.goto(config.URL_AUTORIZACOES, wait_until="domcontentloaded",
                         timeout=config.NAV_TIMEOUT_S * 1000)
@@ -259,7 +270,7 @@ async def ler_recebidas(page) -> Leitura:
         if not eh_login(page.url):
             return Leitura("erro", page.url, f"falha ao abrir a página: {e}")
 
-    estado, aba = await _aguardar_pagina(page)
+    estado, aba = await _aguardar_pagina(page, prazo)
     if estado != "ok":
         detalhe = ("redirecionou para o login" if estado == "login"
                    else "a página não mostrou a aba 'Recebidas'")
@@ -271,7 +282,7 @@ async def ler_recebidas(page) -> Leitura:
         if await page.evaluate(JS_ABA_ATIVA):
             break
         await asyncio.sleep(0.5)
-    dados = await _aguardar_tabela(page, antes)
+    dados = await _aguardar_tabela(page, antes, prazo)
 
     titular = _titular(await page.evaluate("() => document.body ? document.body.innerText : ''"))
     registros: dict[tuple, dict] = {}

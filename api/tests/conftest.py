@@ -17,6 +17,7 @@ os.environ.setdefault("URL_AUTORIZACOES", "http://127.0.0.1:8765/servico/autoriz
 os.environ.setdefault("KEEPALIVE_INTERVALO_S", "0")
 os.environ.setdefault("APP_DESKTOP_DIR", tempfile.mkdtemp(prefix="receita-app-desktop-"))   # botão "Download"
 os.environ.setdefault("NAV_TIMEOUT_S", "15")
+os.environ.setdefault("ESPERA_INATIVA_S", "8")    # curto nos testes (padrão 40)
 # Login central: réplica do apusers (tests/mock_apusers.py)
 PORTA_APUSERS = 8766
 APUSERS = f"http://127.0.0.1:{PORTA_APUSERS}"

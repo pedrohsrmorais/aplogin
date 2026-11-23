@@ -88,7 +88,8 @@ a cada minuto, a presença: a página aberta e o que está fazendo, como "Logand
 - No painel lateral, embaixo, aparecem a versão da API e quantas sessões cada certificado tem. Se a API estiver
   desatualizada, o app avisa o que rodar na VM.
 
-Navegação pelo painel lateral: **Sessões · Reservas**. A página aberta se atualiza sozinha a cada 5 segundos.
+Navegação pelo painel lateral: **Sessões · Reservas · Sessão automática**. As páginas *Sessões* e *Reservas* se
+atualizam sozinhas a cada 5 segundos.
 
 ### Página Sessões
 Cada certificado aparece com a contagem (livres, ocupadas, inativas, sem login) e um cartão por sessão:
@@ -132,3 +133,13 @@ logado, direto na página de autorizações.
 - Mostra também as automações **esperando** uma sessão livre, na ordem da fila.
 - **Liberar selecionada** tira a reserva de uma automação travada. A sessão é verificada antes de voltar a
   ser entregue. Se a reserva for sua, o botão devolve.
+
+### Página Sessão automática (em construção)
+- **Abrir navegador** abre um Chrome **limpo** (perfil novo) na página *Minhas Autorizações de Acesso* do portal
+  da Receita, como no login das sessões.
+- Por enquanto é só isso: o app **não captura nem envia nada** para a API.
+- Um navegador por vez. Clicar de novo com um aberto pergunta se é para fechar esse e abrir outro limpo.
+- **Fechar navegador** fecha o Chrome. Fechar o Chrome direto também vale: o app percebe em alguns segundos.
+- Sair ou fechar o app fecha esse navegador.
+- O Chrome usa a porta de debug 9350, separada da do login (9333) e da do "Usar sessão" (9400+), para não brigar
+  com eles.

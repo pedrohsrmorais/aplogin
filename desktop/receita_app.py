@@ -19,6 +19,8 @@ O que faz:
     Quando você fecha esse Chrome, o app devolve a sessão.
   - PÁGINA RESERVAS: as sessões em uso pelas automações e quem está esperando na fila.
     "Liberar" tira a reserva de uma automação travada.
+  - PÁGINA SESSÃO AUTOMÁTICA (em construção): "Abrir navegador" abre um Chrome limpo no portal da
+    Receita, como o do login. Por enquanto é só isso: nada é capturado nem enviado para a API.
 
 Entrada: login central do grupo (apusers), com e-mail e senha. O app manda para a API do aplogin, que
 fala com o apusers; o app NÃO carrega chave nenhuma (nem API_SECRET, nem a chave do apusers). Recebe só
@@ -107,10 +109,11 @@ URL_AUTORIZACOES = "https://servicos.receitafederal.gov.br/servico/autorizacoes/
 HOST_RECEITA     = "servicos.receitafederal.gov.br"
 DOMINIO_COOKIES  = "gov.br"        # só cookies de *.gov.br vão para a API
 PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga com outro Chrome de debug)
+PORTA_AUTOMATICA = 9350            # Chrome da "Sessão automática" (não briga com o do login nem com o do "Usar")
 PORTA_USAR_BASE  = 9400            # Chrome do "Usar sessão": 9400 + certificado × 50 + sessão
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
-ABA_SESSOES, ABA_RESERVAS = "Sessões", "Reservas"
-PAGINAS          = [ABA_SESSOES, ABA_RESERVAS]
+ABA_SESSOES, ABA_RESERVAS, ABA_AUTOMATICA = "Sessões", "Reservas", "Sessão automática"
+PAGINAS          = [ABA_SESSOES, ABA_RESERVAS, ABA_AUTOMATICA]
 INTERVALO_MS     = 5000            # atualização automática da página aberta
 RENOVAR_USO_S    = 10 * 60         # o "Usar sessão" renova a própria reserva a cada 10 min
 DURACAO_USO_S    = 30 * 60
@@ -307,8 +310,9 @@ api = Api(CONFIG["api_url"])
 
 
 # ── Chrome local ──────────────────────────────────────────────────────────────
-#   ChromeLogin   porta 9333                  o operador faz o login e clica em "Capturar sessão"
-#   ChromeSessao  porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
+#   ChromeLogin       porta 9333                  o operador faz o login e clica em "Capturar sessão"
+#   ChromeAutomatico  porta 9350                  "Sessão automática": Chrome limpo no portal da Receita
+#   ChromeSessao      porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
 
 def encontrar_chrome() -> str:
     for caminho in CHROME_PATHS:
@@ -464,6 +468,15 @@ class ChromeLogin(ChromeLocal):
             "titular_cnpj":    so_digitos(cnpjs[-1]) if cnpjs else None,
             "verificar":       True,
         }
+
+
+class ChromeAutomatico(ChromeLocal):
+    """Chrome da "Sessão automática": perfil limpo a cada abertura, na página de autorizações da Receita
+    (a mesma do login). Por enquanto só abre o navegador; a porta de debug fica pronta para os próximos
+    passos (capturar e enviar a sessão sem o operador clicar)."""
+
+    def __init__(self):
+        super().__init__(PORTA_AUTOMATICA, PERFIS_DIR / "automatica", URL_AUTORIZACOES)
 
 
 def _script_storage(origin: str, local: dict, sessao: dict) -> str:
@@ -956,6 +969,8 @@ class App(ctk.CTk):
         self._blocos     = {}            # id do certificado → BlocoCertificado
         self._estrutura  = None
         self._minhas     = {}            # (cert, n) → {"token", "chrome"}: "Usar sessão" deste app
+        self._automatico = None          # ChromeAutomatico aberto pela página "Sessão automática"
+        self._abrindo_automatico = False
         self._carregando = False
         self._usuario    = None          # quem entrou: {id, email, nome, papel, permissoes} (None = app bloqueado)
         self._aba        = ABA_SESSOES
@@ -1003,7 +1018,8 @@ class App(ctk.CTk):
         conteudo.grid_columnconfigure(0, weight=1)
         self._estilo_tabelas()
         self._paginas = {}
-        for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas)):
+        for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas),
+                             (ABA_AUTOMATICA, self._montar_automatica)):
             pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
             pagina.grid(row=0, column=0, sticky="nsew")
             montar(pagina)
@@ -1108,10 +1124,16 @@ class App(ctk.CTk):
             texto += f"\n\nVocê está usando {len(self._minhas)} sessão(ões): elas serão devolvidas."
         if self._login:
             texto += "\n\nO login em andamento será cancelado."
+        if self._automatico:
+            texto += "\n\nO navegador da Sessão automática será fechado."
         if not messagebox.askyesno("Sair", texto):
             return
         if self._login:
             self._fim_login("Login cancelado (saiu do app).", avisar=False)
+        if self._automatico:
+            chrome = self._automatico
+            threading.Thread(target=chrome.fechar, daemon=True).start()
+            self._fim_automatico(chrome, "")
         self._devolver_todas()
         self.atividade.fechar()
         self.atividade.enviar("saiu", sincrono=True)
@@ -1145,7 +1167,7 @@ class App(ctk.CTk):
                 messagebox.showwarning("API desatualizada", (
                     f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
                     "Na VM, na pasta do projeto, rode:\n"
-                    "    git pull origin portal-receitas-multi-sessions\n    docker compose up -d --build"))
+                    "    git pull origin master\n    docker compose up -d --build"))
             else:
                 self._api_info.configure(
                     text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}\n"
@@ -1229,6 +1251,29 @@ class App(ctk.CTk):
             ("certificado", "Certificado", 200), ("posicao", "Posição", 70), ("cliente", "Automação", 280),
             ("desde", "Esperando desde", 160)], altura=6)
 
+    def _montar_automatica(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(barra, text="Sessão automática", font=ctk.CTkFont(size=20, weight="bold")).pack(
+            side="left", padx=(0, 16))
+        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text_color="gray60", text=(
+            "Em construção. Por enquanto, 'Abrir navegador' abre um Chrome limpo (perfil novo) no portal da "
+            "Receita, como no login das sessões. Nada é capturado nem enviado para a API."
+        )).pack(fill="x")
+
+        quadro = ctk.CTkFrame(aba)
+        quadro.pack(fill="x", pady=(12, 0))
+        self._automatico_info = ctk.CTkLabel(quadro, text="Nenhum navegador aberto.", anchor="w",
+                                             text_color="gray55")
+        self._automatico_info.pack(side="left", fill="x", expand=True, padx=12, pady=10)
+        self._b_fechar_navegador = ctk.CTkButton(quadro, text="Fechar navegador", width=140,
+                                                 fg_color=COR_DESATIVADO, hover_color="gray30", state="disabled",
+                                                 command=self.fechar_navegador)
+        self._b_fechar_navegador.pack(side="right", padx=(6, 12))
+        self._b_abrir_navegador = ctk.CTkButton(quadro, text="Abrir navegador", width=150, fg_color=COR_LOGAR,
+                                                command=self.abrir_navegador)
+        self._b_abrir_navegador.pack(side="right")
+
     def _estilo_tabelas(self):
         escuro = ctk.get_appearance_mode() == "Dark"
         try:
@@ -1300,7 +1345,7 @@ class App(ctk.CTk):
     # ── Carregar ──────────────────────────────────────────────────────────────
 
     def carregar(self, silencioso: bool = False):
-        if self.bloqueado or self._carregando:
+        if self.bloqueado or self._carregando or self._aba == ABA_AUTOMATICA:   # "Sessão automática": nada a buscar
             return
         self._carregando = True
         reservas = self._aba == ABA_RESERVAS
@@ -1732,6 +1777,71 @@ class App(ctk.CTk):
             return self.devolver(cert_id, n)
         self.liberar(cert, n, valores[2])
 
+    # ── Sessão automática ─────────────────────────────────────────────────────
+
+    def _barra_automatico(self, texto: str, aberto: bool):
+        self._automatico_info.configure(text=texto, text_color=("gray10", "gray90") if aberto else "gray55")
+        self._b_fechar_navegador.configure(state="normal" if aberto else "disabled",
+                                           fg_color="gray40" if aberto else COR_DESATIVADO)
+
+    def abrir_navegador(self):
+        """Abre um Chrome limpo no portal da Receita. Se esta página já abriu um, ele é trocado por um novo."""
+        if self._abrindo_automatico:
+            return self.status("Aguarde: o navegador está abrindo.")
+        if self._automatico and self._automatico.abas() is not None:
+            if not messagebox.askyesno("Abrir navegador",
+                                       "Já tem um navegador aberto pela Sessão automática.\n\n"
+                                       "Fechar esse e abrir um novo (limpo)?"):
+                return
+        chrome = self._automatico = ChromeAutomatico()   # o vigia do anterior para sozinho
+        self._abrindo_automatico = True
+        self._b_abrir_navegador.configure(state="disabled")
+        self._barra_automatico("Abrindo o navegador...", False)
+        self.status("Abrindo o Chrome no portal da Receita...")
+
+        def aberto(_res, erro):
+            self._abrindo_automatico = False
+            self._b_abrir_navegador.configure(state="normal")
+            if self._automatico is not chrome:
+                return
+            if erro:
+                self._automatico = None
+                threading.Thread(target=chrome.fechar, daemon=True).start()   # não deixa Chrome meio aberto
+                self._barra_automatico("Nenhum navegador aberto.", False)
+                self.status(f"Erro ao abrir o Chrome: {erro}")
+                return messagebox.showerror("Abrir navegador", str(erro))
+            self._barra_automatico(f"Navegador aberto às {datetime.now():%H:%M} no portal da Receita.", True)
+            self.status("✓ Chrome aberto no portal da Receita.")
+            self.atividade.definir("Sessão automática: navegador aberto")
+            threading.Thread(target=self._vigiar_automatico, args=(chrome,), daemon=True).start()
+        self.em_thread(chrome.abrir, aberto)
+
+    def _vigiar_automatico(self, chrome: ChromeAutomatico):
+        """Percebe quando a pessoa fecha o Chrome da Sessão automática."""
+        fechado = 0
+        while self._automatico is chrome:
+            time.sleep(2)
+            fechado = fechado + 1 if chrome.abas() is None else 0
+            if fechado >= 3:
+                self.after(0, lambda: self._fim_automatico(chrome, "Navegador da Sessão automática fechado."))
+                return
+
+    def _fim_automatico(self, chrome: ChromeAutomatico, mensagem: str):
+        if self._automatico is not chrome:
+            return
+        self._automatico = None
+        self._barra_automatico("Nenhum navegador aberto.", False)
+        self.status(mensagem)
+        if (self.atividade.fazendo or "").startswith("Sessão automática"):
+            self.atividade.definir(None)
+
+    def fechar_navegador(self):
+        chrome = self._automatico
+        if not chrome:
+            return
+        self.status("Fechando o navegador da Sessão automática...")
+        self.em_thread(chrome.fechar, lambda _r, _e: self._fim_automatico(chrome, "Navegador da Sessão automática fechado."))
+
     # ── Fechar ────────────────────────────────────────────────────────────────
 
     def _devolver_todas(self):
@@ -1751,6 +1861,8 @@ class App(ctk.CTk):
             self._devolver_todas()
         if self._login:
             self._login.fechar()
+        if self._automatico:
+            self._automatico.fechar()
         if api.logado:
             self.atividade.fechar()
             self.atividade.enviar("saiu", sincrono=True)

@@ -90,10 +90,12 @@ async function entrou(usuario) {
   enviarAtividade("ativo");
 }
 function aplicarPermissoes() {
-  const b = $("#btn-verificar-todas");
-  b.disabled = !pode("verificar");
-  b.title = pode("verificar") ? "" : "Seu papel não permite verificar sessões";
+  for (const b of [$("#btn-verificar-todas"), $("#btn-google-verificar-todas")]) {
+    b.disabled = !pode("verificar");
+    b.title = pode("verificar") ? "" : "Seu papel não permite verificar sessões";
+  }
   renderSessoes();
+  renderGoogle();
 }
 $("#form-entrar").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -170,7 +172,7 @@ $("#btn-sair").addEventListener("click", async () => {
 
 // ── Atividade: tempo de tela e presença (repassados ao apusers pela API) ────────
 // O app decide o que mede: aqui, a página aberta ("tela") e o que a pessoa está fazendo agora.
-const NOME_TELA = { sessoes: "Sessões", reservas: "Reservas", logs: "Logs" };
+const NOME_TELA = { sessoes: "Sessões Certificado", google: "Sessões Google", reservas: "Reservas", logs: "Logs" };
 const OCIOSO_MS = 5 * 60 * 1000, CORTE_MS = 5 * 60 * 1000;
 const A = { tela: null, inicio: null, fila: [], ultimoInput: Date.now(), ocioso: false, fazendo: null };
 function abrirTela(pagina) {
@@ -247,6 +249,7 @@ async function tick() {
   if (!E.usuario || document.hidden) return;
   try {
     if (E.pagina === "sessoes") await carregarSessoes(true);
+    if (E.pagina === "google") await carregarGoogle(true);
     if (E.pagina === "reservas") await carregarReservas();
     if (E.pagina === "logs") await carregarLogs();
     if (E.pagina !== "reservas") {
@@ -340,6 +343,56 @@ $("#btn-verificar-todas").addEventListener("click", async (ev) => {
   await acao(ev.target, "POST", "/sessions/status", "A API está verificando todas as sessões (pode levar alguns minutos)...",
     (r) => `Verificação concluída: ${textoContagem(r.totais)}`);
   ev.target.disabled = false;
+});
+
+// ── Sessões Google (sem certificado: lista livre) ──────────────────────────────
+async function carregarGoogle(silencioso) {
+  if (E.ocupado) return;
+  E.google = await api("GET", "/google/sessoes");
+  renderGoogle();
+  if (!silencioso) status(`Atualizado ${fmtData(new Date().toISOString(), true)}`);
+}
+function renderGoogle() {
+  const r = E.google;
+  if (!r) return;
+  const k = r.contagem;
+  const partes = [`${k.livres} livre(s)`, `${k.ocupadas} ocupada(s)`];
+  if (k.verificando) partes.push(`${k.verificando} verificando`);
+  if (k.inativas) partes.push(`${k.inativas} inativa(s)`);
+  if (k.esperando) partes.push(`${k.esperando} esperando`);
+  $("#google-totais").textContent = `${k.total} de ${k.limite} sessões: ${partes.join(" · ")}`;
+  $("#tab-google tbody").innerHTML = r.sessoes.length ? r.sessoes.map((s) => {
+    const st = s.verificando && s.status === "active" ? "Verificando…" : (ROTULO[s.status] || s.status);
+    const situacao = s.status === "busy" && s.reserva
+      ? `em uso por <b>${esc(s.reserva.cliente)}</b> · vence ${esc(fmtData(s.reserva.expira_em, true))}`
+      : esc(s.motivo || s.ultimo_erro || "—");
+    const botao = s.status === "busy"
+      ? `<button class="btn vermelho mini" data-google-liberar="${esc(s.sessao)}" ${semPermissao("liberar")}>Liberar</button>`
+      : `<button class="btn mini" data-google-verificar="${esc(s.sessao)}" ${s.verificando ? "disabled" : semPermissao("verificar")}>Verificar</button>`;
+    return `<tr class="${s.status === "inactive" ? "t-ruim" : ""}"><td>${esc(s.sessao)}</td><td>${esc(st)}</td><td>${situacao}</td>
+      <td>${esc(fmtData(s.logged_in_at))}</td><td>${esc(s.capturada_por || "—")}</td><td>${esc(fmtData(s.last_check_at) || "—")}</td>
+      <td>${esc(s.usos)}</td><td>${botao}</td></tr>`;
+  }).join("") : `<tr><td colspan="8" class="fraco">Nenhuma sessão Google ainda. Crie no app desktop (página Sessões Google).</td></tr>`;
+  $("#tab-google-espera tbody").innerHTML = r.esperando.length ? r.esperando.map((x) => `<tr><td>${esc(x.posicao)}</td>
+    <td>${esc(x.cliente)}</td><td>${esc(fmtData(x.desde))} (${esc(duracao(x.desde))})</td></tr>`).join("")
+    : `<tr><td colspan="3" class="fraco">Ninguém esperando.</td></tr>`;
+}
+$("#tab-google").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.googleVerificar) await acao(b, "POST", `/google/sessoes/${b.dataset.googleVerificar}/status`,
+    "A API está abrindo a página com a sessão Google...", (r) => `Sessão Google ${r.sessao}: ${r.ativa ? "ATIVA" : `INATIVA — ${r.motivo}`}`);
+  if (b.dataset.googleLiberar) {
+    const n = b.dataset.googleLiberar;
+    if (!confirm(`Liberar a sessão Google ${n}?\n\nA automação que está com ela perde a reserva. Use só se ela travou.`)) return;
+    await acao(b, "POST", `/google/sessoes/${n}/liberar`, "Liberando...", (r) => `Sessão Google ${r.sessao} liberada: verificando antes de voltar.`);
+  }
+});
+$("#btn-google-atualizar").addEventListener("click", () => carregarGoogle().catch((e) => status(`Erro: ${e.message}`)));
+$("#btn-google-verificar-todas").addEventListener("click", async (ev) => {
+  await acao(ev.target, "POST", "/google/sessoes/status", "A API está verificando todas as sessões Google...",
+    (r) => `Verificação concluída: ${r.contagem.livres} livre(s), ${r.contagem.ocupadas} ocupada(s), ${r.contagem.inativas} inativa(s)`);
+  ev.target.disabled = !pode("verificar");
 });
 
 // ── Reservas ─────────────────────────────────────────────────────────────────

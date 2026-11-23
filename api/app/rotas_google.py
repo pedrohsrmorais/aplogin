@@ -212,7 +212,7 @@ async def recapturar(n: int, corpo: CapturaGoogle, request: Request, ator=Depend
 async def verificar(n: int, ator=Depends(exigir("verificar"))):
     """Abre a página com a sessão e diz se está ativa. Ocupada: 409."""
     _ocupada(n, _existente(n), "não é verificada enquanto está em uso.")
-    sessao = await google_status.verificar(n)
+    sessao = await google_status.verificar(n) or _existente(n)     # apagada no meio: 404
     google_reservas.entregar()
     resumo = _resumo(sessao)
     acesso.registrar_acao(ator, "verificar_sessao_google", _nome(n), sessao_google=n, resultado=resumo["status"])

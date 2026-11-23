@@ -7,10 +7,14 @@ sessões às automações do time**. A automação "gruda" numa sessão livre, u
 O login não é automatizado. O operador loga cada sessão pelo app desktop (`desktop/receita_app.py`, ver
 `desktop/README.md`), e o app envia a sessão para a API.
 
-> Esta versão (3.x, branch `portal-receitas-multi-sessions`) é só o gerenciador de sessões. O RPA Proc
-> (procurações eletrônicas) e a busca de CNPJ (fila, espelho) saíram daqui: estão no **aprap**
-> (`Grupo-Studio/aprap`, orquestrador de automações), módulo *RPA Procurações Eletrônicas*, que pega as
-> sessões por `POST /api/reservas`. A branch `portal-receita` continua com a versão antiga (tudo junto).
+Desde a 3.2 a API guarda também **sessões Google**: sessões do navegador Google Chrome, **sem certificado e sem
+login**, capturadas na página inicial do portal. Ficam numa lista livre de até 30. Os robôs reservam essas sessões
+em `/api/google/reservas`, do mesmo jeito e com a mesma resposta das sessões de certificado. Ver
+[Sessões Google](#sessões-google) e o guia interno [`docs/injecao_sessoes.md`](../docs/injecao_sessoes.md).
+
+> Esta versão (3.x, branch `master`) é só o gerenciador de sessões. O RPA Proc (procurações eletrônicas) e a busca
+> de CNPJ (fila, espelho) saíram daqui: estão no **aprap** (`Grupo-Studio/aprap`, orquestrador de automações),
+> módulo *RPA Procurações Eletrônicas*, que pega as sessões por `POST /api/reservas`.
 
 ## Quem entra e o que pode (login central)
 
@@ -47,8 +51,8 @@ O painel do apusers mostra, por pessoa, o tempo em cada tela, as ações e "o qu
 
 | O quê | Quem manda | Como |
 |---|---|---|
-| **Ações** (`verificar_sessao`, `verificar_certificado`, `verificar_todas`, `logar_sessao`, `usar_sessao`, `devolver_sessao`, `liberar_sessao`, `apagar_login`, `ver_credenciais`, `baixar_app`) | **A própria API**, na rota que executou (só se deu certo) | Web e app ficam iguais, e ninguém deixa de registrar |
-| **Tempo de tela** (páginas *Sessões*, *Reservas*, *Logs*) e **presença** (tela, "o que está fazendo", ativo/ocioso/saiu) | **O app e a web**, que são os únicos que sabem | `POST /api/atividade`, no formato do apusers; a API só põe o id da pessoa e repassa |
+| **Ações** (`verificar_sessao`, `verificar_certificado`, `verificar_todas`, `logar_sessao`, `usar_sessao`, `devolver_sessao`, `liberar_sessao`, `apagar_login`, `ver_credenciais`, `baixar_app`; nas sessões Google: `criar_sessao_google`, `recriar_sessao_google`, `verificar_sessao_google`, `verificar_sessoes_google`, `usar_sessao_google`, `devolver_sessao_google`, `liberar_sessao_google`, `apagar_sessao_google`, `ver_credenciais_google`) | **A própria API**, na rota que executou (só se deu certo) | Web e app ficam iguais, e ninguém deixa de registrar |
+| **Tempo de tela** (páginas *Sessões Certificado*, *Sessões Google*, *Reservas*, *Logs*) e **presença** (tela, "o que está fazendo", ativo/ocioso/saiu) | **O app e a web**, que são os únicos que sabem | `POST /api/atividade`, no formato do apusers; a API só põe o id da pessoa e repassa |
 
 - **Ocioso:** 5 min sem mexer no app/página (ou janela minimizada / aba escondida) para de contar tempo de tela.
 - **Origem:** os eventos levam `metadata.origem` = `app` ou `web` (e `modulo`, `app`, `maquina` no desktop).
@@ -75,7 +79,7 @@ Erros do login central vêm com `codigo` estável:
 Arquivos: `app/acesso.py` (apusers, papéis, permissões, atividade), `app/autorizacao.py` (quem chama + `exigir()`),
 `app/rotas_acesso.py`, `app/web.py`, e `app/apusers_client.py` (copiado do apusers, não edite).
 
-## Estados de uma sessão
+## Estados de uma sessão de certificado
 
 Uma sessão é o par **certificado + número** (ex.: certificado 8, sessão 3; aparece como `8-3`).
 
@@ -230,7 +234,7 @@ except Exception as e:
     raise
 ```
 
-## Rotas de sessões
+## Rotas de sessões de certificado
 
 Todas exigem autenticação, menos `/api/health`: `x-api-secret` (automações, pode tudo) ou uma pessoa (app/web),
 conforme o papel: ver = qualquer papel; verificar, logar, liberar = `operador`; apagar e credenciais = `gestor`.
@@ -259,6 +263,73 @@ conforme o papel: ver = qualquer papel; verificar, logar, liberar = `operador`; 
 - `/api/cnpj/...`, `/api/cnpjs` e `/api/leituras`;
 - `/api/rpa-proc/...`.
 
+## Sessões Google
+
+Sessões do navegador **Google Chrome**, **sem certificado e sem login**. A pessoa abre um Chrome limpo pelo app
+desktop na página inicial do portal (`https://servicos.receitafederal.gov.br/`) e clica em **Capturar sessão**. O
+app manda para a API tudo o que o navegador guardou: todos os cookies, o localStorage e o sessionStorage da página
+e o user agent. Os robôs reservam essas sessões como reservam as de certificado.
+
+- **Lista livre, sem certificado.** Ids de 1 a `GOOGLE_MAX_SESSOES` (padrão **30**, "só para ter um limite").
+  - Criar ocupa o menor id vago.
+  - **Recriar** recaptura na mesma sessão.
+  - **Apagar** libera o id.
+- **Estados:** `active` (**Livre**), `busy` (**Ocupada**) e `inactive` (**Inativa**). Não existe "sem login":
+  uma sessão Google só existe depois de capturada.
+- **Verificação e session renewer:** iguais aos das sessões de certificado.
+  - A API abre a página da sessão no Chromium dela, com os cookies, o storage e o user agent da sessão (mesmo
+    `navegador.contexto_da_sessao`). O renewer faz isso a cada `KEEPALIVE_INTERVALO_S` com as livres.
+  - Página aberta (HTTP < 400): **ativa**. A API guarda os cookies e o storage renovados pela visita.
+  - HTTP 4xx/5xx: **inativa**, com o motivo.
+  - Falha de rede ou timeout não condena a sessão: só vai para `ultimo_erro`.
+  - Se a página abrir em outro endereço, a sessão continua ativa, com um aviso no motivo.
+- **Reservas:** mesmo contrato das de certificado.
+  - Mesmos limites: `RESERVA_DURACAO_S`, `RESERVA_MAX_S` e `RESERVA_ESPERA_MAX_S`.
+  - A fila de espera é **uma só**: qualquer sessão Google livre serve. A API entrega a usada há mais tempo.
+  - Reserva vencida ou liberada é verificada antes de voltar.
+- **Permissões:** as mesmas das sessões de certificado, sem papel novo no apusers.
+  - Ver: qualquer papel.
+  - Criar, recriar, verificar e liberar: `operador`.
+  - Apagar e credenciais: `gestor`.
+- **Código separado:** `app/google_store.py`, `app/google_status.py`, `app/google_reservas.py` e
+  `app/rotas_google.py`. As sessões de certificado não usam nada disso, e o código delas não mudou. Os dados ficam
+  em `/data/google/<id>.json`.
+
+### Rotas
+
+| Método | Rota | O que faz |
+|---|---|---|
+| GET  | `/api/google/sessoes` | Lista, `contagem` (`total`, `livres`, `ocupadas`, `verificando`, `inativas`, `esperando`, `limite`) e fila de espera |
+| POST | `/api/google/sessoes` | Recebe uma captura **nova** do app (`cookies`, `origin`, `local_storage`, `session_storage`, `user_agent`, `url`, `maquina`). Cria a próxima sessão e já verifica. Limite atingido: `409` |
+| POST | `/api/google/sessoes/status` | Verifica agora todas as que não estão ocupadas |
+| GET  | `/api/google/sessoes/{n}` | Uma sessão (status, motivo, quem capturou, reserva atual sem token, usos) |
+| POST | `/api/google/sessoes/{n}/cookies` | **Recriar**: recaptura na mesma sessão. Ocupada: `409` |
+| POST | `/api/google/sessoes/{n}/status` | Verifica agora. Ocupada: `409` |
+| POST | `/api/google/sessoes/{n}/liberar` | Tira a reserva de uma automação travada (verifica antes de voltar) |
+| DELETE | `/api/google/sessoes/{n}` | Apaga a sessão e libera o id. Ocupada: `409` |
+| GET  | `/api/google/sessoes/{n}/credenciais` | Cookies e storage **sem reservar**. Só `x-api-secret` ou `gestor` pelo app (nunca pela web) |
+| GET  | `/api/google/sessoes/{n}/html` | HTML da última verificação |
+| POST | `/api/google/reservas` | **Robôs:** reserva uma sessão Google livre: `{"cliente", "duracao_s"?, "esperar_s"?, "sessao"?}` |
+| GET  | `/api/google/reservas` | Reservas em andamento (sem token) e quem está esperando |
+| GET  | `/api/google/reservas/{token}` | A reserva (com os cookies de novo) |
+| POST | `/api/google/reservas/{token}/renovar` | Novo prazo: `{"duracao_s": 1800}` |
+| POST | `/api/google/reservas/{token}/concluir` | Devolve. Aceita `invalida`, `motivo`, `cookies`, `local_storage` e `session_storage`, como as de certificado |
+
+### Reserva para os robôs
+
+```json
+POST /api/google/reservas
+{ "cliente": "robo-consulta", "duracao_s": 1800, "esperar_s": 120 }
+```
+
+Resposta `201`: os mesmos campos da reserva de certificado (`token`, `sessao`, `cliente`, `inicio`, `expira_em`,
+`duracao_s`, `esperou_s`, `url`, `url_verificacao`, `cookies`, `origin`, `local_storage`, `session_storage`,
+`user_agent`). Troca só uma coisa: no lugar de `certificado` vem `"tipo": "google"`. Sem sessão livre: `409`
+(ou espera na fila com `esperar_s`).
+
+**Como montar o navegador e injetar:** igual às sessões de certificado. Os detalhes e o código estão em
+[`docs/injecao_sessoes.md`](../docs/injecao_sessoes.md).
+
 ## Interface web
 
 A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no Docker.
@@ -269,12 +340,15 @@ A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no D
   - Ações que mudam algo exigem também o header `X-Web` (proteção contra CSRF).
   - Tentativas de senha: limitadas pelo apusers, pelo IP de quem está no navegador.
 - **Botões:** seguem o papel da pessoa (ver a tabela em *Quem entra e o que pode*).
-- **Sessões:** cada certificado com as suas sessões e o status de cada uma. Tem *Verificar* (sessão, certificado,
-  todas) e *Liberar*.
+- **Sessões Certificado:** cada certificado com as suas sessões e o status de cada uma. Tem *Verificar* (sessão,
+  certificado, todas) e *Liberar*.
+- **Sessões Google:** a lista das sessões Google, com status, quem capturou e quem está usando. Tem *Verificar*,
+  *Verificar todas* e *Liberar*. Criar e recriar ficam só no app desktop.
 - **Reservas:** o que está em uso, por qual automação, desde quando, quando vence, e quem está esperando.
 - **Logs:** o log técnico ao vivo.
 - **Só no app desktop:**
   - o login (*Capturar sessão*), que precisa do Chrome com o certificado da máquina do usuário;
+  - criar, recriar e apagar sessões Google (precisam do Chrome da máquina);
   - o *Usar sessão*.
 - **Fechado para a web:** reservas e credenciais, que entregam cookies, nunca aceitam a sessão web.
 - **Download:** botão no topo que baixa o app desktop (`receita_app.exe`) para quem entrou, qualquer papel. O arquivo
@@ -297,6 +371,10 @@ Com `APLOGS_URL` e `APLOGS_KEY` no `.env`, a API se conecta à **aplogs** (porta
 - **Problemas:**
   - `certificado:<id>` com severidade **erro**: o certificado não tem nenhuma sessão utilizável.
   - `certificado:<id>` com severidade **aviso**: o certificado tem sessões inativas ou sem login.
+  - `google:sessoes` com severidade **aviso**: há sessões Google inativas.
+- **Sessões Google:** vão no heartbeat (`dados.sessoes_google`, `dados.reservas_google`, resumo na mensagem) e na
+  fila `reservas_sessoes_google`. Elas não mudam o status `degradado`, que continua sendo só das sessões de
+  certificado.
 - **Status:** `degradado` quando algum certificado não tem nenhuma sessão utilizável.
 - **Chave da instância no heartbeat:** IP da VPS + repositório. Vão nos campos da aplogs (`host` = IP,
   `repositorio`, `branch`, `commit`), juntos em `chave` no corpo e em `dados.chave`.
@@ -340,6 +418,14 @@ docker compose cp receita-api:/data/sessions ./sessions_backup
 `tests/mock_apusers.py` é uma réplica do apusers (login, verificação, renovação, atividade) com usuários de cada
 papel. `tests/test_acesso.py` e `tests/test_web.py` cobrem o login central: app e web, permissões, renovação,
 revogação, atividade, apusers fora do ar.
+
+`tests/test_google.py` cobre as sessões Google:
+- captura e recaptura, limite, verificação e página recusada (HTTP 403);
+- reservas: fila, renovar, concluir, inválida, vencimento e liberação;
+- permissões;
+- a **injeção**: a reserva Google, aberta com o mesmo código das de certificado, entrega à página o cookie, o
+  storage e o user agent da captura;
+- e que as sessões de certificado não mudam.
 
 `tests/mock_receita.py` é uma réplica local da página: SPA com abas, tabela `datatable-body-row`/`datatable-body-cell`,
 paginação gov.br e redirecionamento para o login sem sessão. Os testes rodam a API inteira contra ela:

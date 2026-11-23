@@ -202,7 +202,7 @@ def montar_problemas() -> dict:
                 "titulo": f"{cert['nome']}: nenhuma sessão utilizável",
                 "descricao": f"As {k['total']} sessões estão inativas ou sem login "
                              f"({k['inativas']} inativa(s), {k['sem_login']} sem login). As automações não "
-                             f"conseguem reservar. Faça o login no app (página Sessões).",
+                             f"conseguem reservar. Faça o login no app (página Sessões Certificado).",
                 "dados": {"certificado_id": cert["id"], **k},
             })
         elif fora:
@@ -210,7 +210,7 @@ def montar_problemas() -> dict:
                 "chave": f"certificado:{cert['id']}", "severidade": "aviso",
                 "titulo": f"{cert['nome']}: {fora} de {k['total']} sessões fora do ar",
                 "descricao": f"{k['inativas']} inativa(s), {k['sem_login']} sem login. Faça o login delas no "
-                             f"app (página Sessões).",
+                             f"app (página Sessões Certificado).",
                 "dados": {"certificado_id": cert["id"], **k},
             })
     g = google_reservas.contagem()

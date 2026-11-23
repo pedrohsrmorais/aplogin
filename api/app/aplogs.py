@@ -12,6 +12,8 @@ Liga sozinho quando APLOGS_URL e APLOGS_KEY estão no .env. O que é enviado:
                        fila "reservas_sessoes" (esperando / ocupadas / livres)
                        problemas (envio de estado): certificados sem nenhuma sessão utilizável
                        (erro) e certificados com sessões inativas ou sem login (aviso)
+                       sessões Google: resumo em dados.sessoes_google, fila "reservas_sessoes_google"
+                       e o problema "google:sessoes" (aviso) quando há sessão Google inativa
   ao desligar          logs pendentes + heartbeat "parando" (a aplogs entende que não foi queda)
 
 Chave da instância (em todo heartbeat): IP da VPS (APLOGS_IP; sem ele, o IP pelo qual chamaram a
@@ -33,7 +35,7 @@ import socket
 import urllib.request
 from datetime import datetime, timezone
 
-from . import config, logs, reservas
+from . import config, google_reservas, logs, reservas
 
 logger = logging.getLogger("aplogs")
 
@@ -155,6 +157,9 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
     if sem_nenhuma:
         status = "degradado"
         partes.append("sem sessão: " + ", ".join(sem_nenhuma))
+    google = google_reservas.contagem()
+    if google["total"]:
+        partes.append(f"Google: {google['livres']} livre(s), {google['ocupadas']} ocupada(s) de {google['total']}")
     dados = {
         "sessoes": tot,
         "certificados": {c["certificado"]["nome"]: (f"{c['contagem']['livres']} livre(s), "
@@ -163,6 +168,8 @@ def montar_heartbeat(status_override: str | None = None) -> dict:
                          for c in visao},
         "reservas": [{"certificado": c["certificado"]["nome"], **r} for c in visao for r in c["reservas"]],
         "esperando": [{"certificado": c["certificado"]["nome"], **e} for c in visao for e in c["esperando"]],
+        "sessoes_google": google,
+        "reservas_google": google_reservas.reservas_em_andamento(),
     }
     ident = chave()
     dados["chave"] = {"ip": ident["ip"], "repositorio": ident["repositorio"], "branch": ident["branch"],
@@ -195,7 +202,7 @@ def montar_problemas() -> dict:
                 "titulo": f"{cert['nome']}: nenhuma sessão utilizável",
                 "descricao": f"As {k['total']} sessões estão inativas ou sem login "
                              f"({k['inativas']} inativa(s), {k['sem_login']} sem login). As automações não "
-                             f"conseguem reservar. Faça o login no app (página Sessões).",
+                             f"conseguem reservar. Faça o login no app (página Sessões Certificado).",
                 "dados": {"certificado_id": cert["id"], **k},
             })
         elif fora:
@@ -203,10 +210,20 @@ def montar_problemas() -> dict:
                 "chave": f"certificado:{cert['id']}", "severidade": "aviso",
                 "titulo": f"{cert['nome']}: {fora} de {k['total']} sessões fora do ar",
                 "descricao": f"{k['inativas']} inativa(s), {k['sem_login']} sem login. Faça o login delas no "
-                             f"app (página Sessões).",
+                             f"app (página Sessões Certificado).",
                 "dados": {"certificado_id": cert["id"], **k},
             })
-    return {"sincronizar": ["certificado:", "sessao:", "rpa_proc:"], "problemas": problemas}
+    g = google_reservas.contagem()
+    if g["inativas"]:
+        utilizaveis = g["livres"] + g["ocupadas"] + g["verificando"]
+        problemas.append({
+            "chave": "google:sessoes", "severidade": "aviso",
+            "titulo": (f"Sessões Google: nenhuma utilizável ({g['inativas']} inativa(s))" if not utilizaveis
+                       else f"Sessões Google: {g['inativas']} de {g['total']} inativa(s)"),
+            "descricao": "Recrie (ou apague) as sessões Google inativas no app (página Sessões Google).",
+            "dados": g,
+        })
+    return {"sincronizar": ["certificado:", "sessao:", "rpa_proc:", "google:"], "problemas": problemas}
 
 
 def montar_filas() -> list[dict]:
@@ -217,7 +234,16 @@ def montar_filas() -> list[dict]:
              "concluidos": 0, "erros": 0,
              "workers": sum(c["contagem"]["total"] for c in visao),
              "dados": {"descricao": "Automações esperando sessão (pendentes) e sessões reservadas (rodando)",
-                       "livres": sum(c["contagem"]["livres"] for c in visao)}}]
+                       "livres": sum(c["contagem"]["livres"] for c in visao)}},
+            _fila_google()]
+
+
+def _fila_google() -> dict:
+    g = google_reservas.contagem()
+    return {"nome": "reservas_sessoes_google", "pendentes": g["esperando"], "rodando": g["ocupadas"],
+            "concluidos": 0, "erros": 0, "workers": g["total"],
+            "dados": {"descricao": "Automações esperando sessão Google (pendentes) e sessões Google reservadas "
+                                   "(rodando)", "livres": g["livres"]}}
 
 
 def montar_logs() -> list[dict]:

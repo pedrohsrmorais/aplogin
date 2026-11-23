@@ -76,6 +76,14 @@ RESERVA_MAX_S       = max(RESERVA_DURACAO_S, _int("RESERVA_MAX_S", 4 * 3600))
 # Maior espera na fila que uma automação pode pedir quando não há sessão livre.
 RESERVA_ESPERA_MAX_S = max(0, _int("RESERVA_ESPERA_MAX_S", 600))
 
+# ── Sessões Google (sessão do navegador, sem login) ──────────────────────────
+# Lista livre de sessões do Google Chrome capturadas pelo app desktop na página URL_SESSOES_GOOGLE,
+# sem certificado e sem login. As automações reservam em /api/google/reservas, como as de certificado.
+# Usam o mesmo session renewer (KEEPALIVE_INTERVALO_S) e os mesmos limites de reserva (RESERVA_*).
+GOOGLE_DIR          = DATA_DIR / "google"
+GOOGLE_MAX_SESSOES  = max(1, min(_int("GOOGLE_MAX_SESSOES", 30), 200))
+URL_SESSOES_GOOGLE  = os.getenv("URL_SESSOES_GOOGLE", "https://servicos.receitafederal.gov.br/")
+
 # ── aplogs (central de logs e monitoramento) ─────────────────────────────────
 # Com APLOGS_URL e APLOGS_KEY, a API manda heartbeat, logs, problemas e a fila de reservas para a aplogs.
 # Sem eles, não manda nada (e nada muda no funcionamento).

@@ -46,7 +46,8 @@
 <div class="corpo">
   <nav class="lateral">
     <div class="marca"><b>Receita Federal</b><span class="fraco">Gerenciador de sessões</span></div>
-    <a data-pagina="sessoes">Sessões</a>
+    <a data-pagina="sessoes">Sessões Certificado</a>
+    <a data-pagina="google">Sessões Google</a>
     <a data-pagina="reservas">Reservas <span id="badge-reservas" class="badge"></span></a>
     <a data-pagina="logs">Logs</a>
     <div id="api-info" class="api-info fraco"></div>
@@ -56,7 +57,7 @@
     <!-- Sessões -->
     <section id="pg-sessoes" class="pagina">
       <div class="barra">
-        <h2>Sessões</h2>
+        <h2>Sessões Certificado</h2>
         <span id="totais" class="fraco"></span>
         <span class="espaco"></span>
         <button class="btn azul" id="btn-verificar-todas">Verificar todas</button>
@@ -67,6 +68,27 @@
         <b>Download</b> no topo da página. As sessões ocupadas estão
         reservadas por uma automação e não são verificadas enquanto estão em uso.</div>
       <div id="lista-sessoes" class="certs"></div>
+    </section>
+
+    <!-- Sessões Google -->
+    <section id="pg-google" class="pagina">
+      <div class="barra">
+        <h2>Sessões Google</h2>
+        <span id="google-totais" class="fraco"></span>
+        <span class="espaco"></span>
+        <button class="btn azul" id="btn-google-verificar-todas">Verificar todas</button>
+        <button class="btn" id="btn-google-atualizar">↻ Atualizar</button>
+      </div>
+      <div class="aviso">Sessões do navegador Google Chrome, <b>sem certificado e sem login</b>, para as automações
+        (até 30). Criar e recriar ficam no app desktop (<b>Criar sessão</b>, <b>Capturar sessão</b>): precisam do
+        Chrome da sua máquina. As automações reservam essas sessões em <code>POST /api/google/reservas</code>.</div>
+      <div class="tabela-wrap"><table id="tab-google"><thead><tr>
+        <th>Sessão</th><th>Status</th><th>Situação</th><th>Criada em</th><th>Capturada por</th><th>Verificada</th><th>Usos</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+      <h3>Esperando sessão Google livre</h3>
+      <div class="tabela-wrap baixa"><table id="tab-google-espera"><thead><tr>
+        <th>Posição</th><th>Automação</th><th>Esperando desde</th>
+      </tr></thead><tbody></tbody></table></div>
     </section>
 
     <!-- Reservas -->

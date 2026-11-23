@@ -3,7 +3,9 @@
 `receita_app.py` é o app do time para o **gerenciador de sessões**. Cada certificado tem várias sessões na API
 (padrão 5), que as automações reservam, usam e devolvem (ver `api/README.md`). O app:
 - mostra o status de cada sessão de cada certificado: livre, ocupada (e por quem), inativa ou sem login;
-- faz o login de cada sessão: o operador resolve o gov.br no Chrome e o app envia a sessão para a API.
+- faz o login de cada sessão: o operador resolve o gov.br no Chrome e o app envia a sessão para a API;
+- cria as **sessões Google**: sessões do navegador sem certificado e sem login (até 30), que as automações também
+  reservam.
 
 > Os arquivos `ecac_launcher.*` desta pasta são do fluxo antigo (eCAC) e não fazem parte do app novo.
 
@@ -88,9 +90,10 @@ a cada minuto, a presença: a página aberta e o que está fazendo, como "Logand
 - No painel lateral, embaixo, aparecem a versão da API e quantas sessões cada certificado tem. Se a API estiver
   desatualizada, o app avisa o que rodar na VM.
 
-Navegação pelo painel lateral: **Sessões · Reservas**. A página aberta se atualiza sozinha a cada 5 segundos.
+Navegação pelo painel lateral: **Sessões Certificado · Sessões Google · Reservas**. A página aberta se atualiza
+sozinha a cada 5 segundos.
 
-### Página Sessões
+### Página Sessões Certificado
 Cada certificado aparece com a contagem (livres, ocupadas, inativas, sem login) e um cartão por sessão:
 
 | Cartão | Botões |
@@ -132,3 +135,37 @@ logado, direto na página de autorizações.
 - Mostra também as automações **esperando** uma sessão livre, na ordem da fila.
 - **Liberar selecionada** tira a reserva de uma automação travada. A sessão é verificada antes de voltar a
   ser entregue. Se a reserva for sua, o botão devolve.
+
+### Página Sessões Google
+Sessões do navegador Google Chrome, **sem certificado e sem login**, para as automações. É uma lista livre de até
+30 sessões, que não pertencem a nenhum certificado. Os robôs reservam essas sessões em `/api/google/reservas`, do
+mesmo jeito que as de certificado (ver `api/README.md` e `docs/injecao_sessoes.md`).
+
+**Criar uma sessão.**
+1. O campo **Página** já vem com `https://servicos.receitafederal.gov.br/` (a página inicial do portal). Dá para
+   trocar se precisar.
+2. Clique em **Criar sessão**. O app abre um Chrome **limpo** (perfil novo) nessa página. Não precisa logar em nada.
+3. Quando a página terminar de carregar, clique em **Capturar sessão**. O app manda para a API tudo o que o
+   navegador guardou: todos os cookies, o localStorage e o sessionStorage da página e o user agent. Manda também
+   quem capturou e em qual máquina.
+4. A API abre a página com a sessão para conferir.
+   - **Deu certo:** o Chrome fecha e a sessão aparece na tabela como **Livre**.
+   - **Erro ao enviar:** o Chrome continua aberto para tentar de novo, ou para **Cancelar**.
+
+**Tabela.** Mostra cada sessão com status (Livre, Ocupada, Inativa), situação (quem está usando e até quando, ou o
+motivo de estar inativa), quando foi criada, quem capturou, a última verificação e quantas vezes foi usada.
+
+**Botões da sessão selecionada:**
+
+| Botão | O que faz | Papel |
+|---|---|---|
+| **Recriar** | Abre o Chrome limpo de novo e a captura vai para a mesma sessão (para uma sessão inativa) | operador |
+| **Verificar** (ou dois cliques na linha) | A API abre a página com a sessão e diz se está ativa | operador |
+| **Liberar** | Tira a reserva de uma automação travada | operador |
+| **Apagar** | Apaga a sessão; o número fica livre para a próxima | gestor |
+
+- **Verificar todas**, no topo, confere todas as que não estão ocupadas.
+- O Chrome das sessões Google usa a porta de debug 9350, separada da do login (9333) e da do "Usar sessão"
+  (9400+), para não brigar com eles.
+- Uma criação por vez.
+- Fechar o Chrome, **Sair** ou fechar o app cancela a criação em andamento.

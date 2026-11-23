@@ -14,6 +14,12 @@ login real. Imita o que a página da Receita faz:
   - cookie "sso=1": a primeira visita passa pelo /login e volta sozinha depois de 2s
     (redirecionamento do gov.br que não é sessão caída)
 
+Sessões Google (página inicial, sem login):
+  - "/": página inicial do portal. Sempre abre (200), grava o cookie "visitante" se não houver e
+    mostra o que recebeu: o cookie "visitante", o localStorage "preferencia" e o sessionStorage "aba"
+    (para os testes conferirem que a sessão foi injetada igual à captura)
+  - "/bloqueado": responde 403 (portal recusando a sessão)
+
 Uso:  python mock_receita.py 8765
 """
 
@@ -86,6 +92,15 @@ else setTimeout(render, 1000);
 </script></body></html>"""
 
 
+INICIAL = """<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>Portal</title></head>
+<body><h1>Serviços da Receita Federal</h1><div id="estado"></div>
+<script>
+document.getElementById('estado').textContent = JSON.stringify({
+  visitante: %(visitante)s, preferencia: localStorage.getItem('preferencia'), aba: sessionStorage.getItem('aba')});
+localStorage.setItem('visitas', String(Number(localStorage.getItem('visitas') || 0) + 1));
+</script></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -100,6 +115,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         cookies = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+        if self.path == "/" or self.path.startswith("/?"):
+            extra = {} if cookies.get("visitante") else {"Set-Cookie": "visitante=novo; Path=/"}
+            return self._enviar(200, INICIAL % {"visitante": json.dumps(cookies.get("visitante") or "")}, extra)
+        if self.path.startswith("/bloqueado"):
+            return self._enviar(403, "<html><body><h1>Acesso negado</h1></body></html>")
         if self.path.startswith("/login?volta=1"):
             return self._enviar(200, "<html><body><h1>gov.br - Acesse sua conta</h1><script>"
                                      "setTimeout(() => location.href = '/servico/autorizacoes/minhas-autorizacoes', 2000)"

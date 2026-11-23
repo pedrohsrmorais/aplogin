@@ -19,6 +19,11 @@ O que faz:
     Quando você fecha esse Chrome, o app devolve a sessão.
   - PÁGINA RESERVAS: as sessões em uso pelas automações e quem está esperando na fila.
     "Liberar" tira a reserva de uma automação travada.
+  - PÁGINA SESSÕES GOOGLE: sessões do navegador Google Chrome, sem certificado e sem login (lista livre,
+    até 30). "Criar sessão" abre um Chrome limpo na página do campo (padrão: página inicial do portal
+    da Receita); com a página aberta, "Capturar sessão" envia cookies + storage + user agent para a API.
+    As automações reservam essas sessões em /api/google/reservas, como as de certificado.
+    (A página "Sessões" das sessões por certificado agora se chama "Sessões Certificado".)
 
 Entrada: login central do grupo (apusers), com e-mail e senha. O app manda para a API do aplogin, que
 fala com o apusers; o app NÃO carrega chave nenhuma (nem API_SECRET, nem a chave do apusers). Recebe só
@@ -107,16 +112,18 @@ URL_AUTORIZACOES = "https://servicos.receitafederal.gov.br/servico/autorizacoes/
 HOST_RECEITA     = "servicos.receitafederal.gov.br"
 DOMINIO_COOKIES  = "gov.br"        # só cookies de *.gov.br vão para a API
 PORTA_CDP        = 9333            # Chrome do login (porta própria: não briga com outro Chrome de debug)
+PORTA_GOOGLE     = 9350            # Chrome das "Sessões Google" (não briga com o do login nem com o do "Usar")
 PORTA_USAR_BASE  = 9400            # Chrome do "Usar sessão": 9400 + certificado × 50 + sessão
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
-ABA_SESSOES, ABA_RESERVAS = "Sessões", "Reservas"
-PAGINAS          = [ABA_SESSOES, ABA_RESERVAS]
+URL_GOOGLE_PADRAO = "https://servicos.receitafederal.gov.br/"   # onde a sessão Google é criada (dá para trocar na tela)
+ABA_SESSOES, ABA_RESERVAS, ABA_GOOGLE = "Sessões Certificado", "Reservas", "Sessões Google"
+PAGINAS          = [ABA_SESSOES, ABA_GOOGLE, ABA_RESERVAS]
 INTERVALO_MS     = 5000            # atualização automática da página aberta
 RENOVAR_USO_S    = 10 * 60         # o "Usar sessão" renova a própria reserva a cada 10 min
 DURACAO_USO_S    = 30 * 60
 ESPERA_LOGIN_S   = 30 * 60         # tempo máximo de um login aberto sem captura
 RE_CNPJ          = re.compile(r"\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}")
-RECURSOS_NECESSARIOS = {"multi_sessoes", "reservas", "login_central"}
+RECURSOS_NECESSARIOS = {"multi_sessoes", "reservas", "login_central", "sessoes_google"}
 OCIOSO_S         = 5 * 60          # sem mexer no app por isso = "ocioso" (o tempo de tela para de contar)
 CORTE_TELA_S     = 5 * 60          # tela aberta há mais que isso: manda o pedaço (perde pouco se o app cair)
 ATIVIDADE_MS     = 60 * 1000       # presença + tempo de tela vão para a API a cada minuto
@@ -302,13 +309,36 @@ class Api:
     def concluir(self, token: str) -> dict:
         return self._req("POST", f"/reservas/{token}/concluir", json={}, timeout=15)
 
+    # ── Sessões Google (sem certificado: lista livre) ──
+    def google_sessoes(self) -> dict:
+        return self._req("GET", "/google/sessoes", timeout=15)
+
+    def google_criar(self, dados: dict) -> dict:
+        return self._req("POST", "/google/sessoes", json=dados, timeout=180)
+
+    def google_recriar(self, n: int, dados: dict) -> dict:
+        return self._req("POST", f"/google/sessoes/{n}/cookies", json=dados, timeout=180)
+
+    def google_verificar(self, n: int) -> dict:
+        return self._req("POST", f"/google/sessoes/{n}/status", timeout=180)
+
+    def google_verificar_todas(self) -> dict:
+        return self._req("POST", "/google/sessoes/status", timeout=1800)
+
+    def google_liberar(self, n: int) -> dict:
+        return self._req("POST", f"/google/sessoes/{n}/liberar", timeout=15)
+
+    def google_apagar(self, n: int) -> dict:
+        return self._req("DELETE", f"/google/sessoes/{n}", timeout=15)
+
 
 api = Api(CONFIG["api_url"])
 
 
 # ── Chrome local ──────────────────────────────────────────────────────────────
-#   ChromeLogin   porta 9333                  o operador faz o login e clica em "Capturar sessão"
-#   ChromeSessao  porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
+#   ChromeLogin       porta 9333                  o operador faz o login e clica em "Capturar sessão"
+#   ChromeGoogle      porta 9350                  "Sessões Google": Chrome limpo, captura sem login
+#   ChromeSessao      porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
 
 def encontrar_chrome() -> str:
     for caminho in CHROME_PATHS:
@@ -462,6 +492,49 @@ class ChromeLogin(ChromeLocal):
             "local_storage":   pagina["local"],
             "session_storage": pagina["sessao"],
             "titular_cnpj":    so_digitos(cnpjs[-1]) if cnpjs else None,
+            "verificar":       True,
+        }
+
+
+class ChromeGoogle(ChromeLocal):
+    """Chrome das "Sessões Google": perfil limpo a cada criação, aberto na página pedida (padrão: página
+    inicial do portal da Receita). Sem login: a "sessão" é o que o navegador guardou ao abrir a página
+    (todos os cookies dele, o storage da página e o user agent)."""
+
+    def __init__(self, url: str):
+        super().__init__(PORTA_GOOGLE, PERFIS_DIR / "google", url)
+        self.host = urlparse(url).hostname
+
+    def aba_alvo(self) -> dict | None:
+        """A aba no site pedido; sem ela, a primeira aba com página carregada."""
+        abas = self.abas() or []
+        for aba in abas:
+            if urlparse(aba.get("url", "")).hostname == self.host:
+                return aba
+        return next((a for a in abas if str(a.get("url", "")).startswith("http")), None)
+
+    def capturar(self) -> dict:
+        """Todos os cookies do navegador + storage da página + user agent (mesmo formato do login das
+        sessões de certificado, para a API e os robôs tratarem igual)."""
+        aba = self.aba_alvo()
+        if not aba:
+            raise RuntimeError("nenhuma página aberta no Chrome. Abra a página e tente de novo.")
+        ws = aba["webSocketDebuggerUrl"]
+        cookies = cdp(ws, "Network.getAllCookies").get("cookies", [])
+        if not cookies:
+            raise RuntimeError("o navegador ainda não tem nenhum cookie — espere a página carregar e capture de novo.")
+        pagina = json.loads(avaliar(ws, """JSON.stringify({
+            origin: location.origin, url: location.href, ua: navigator.userAgent,
+            local: Object.assign({}, localStorage), sessao: Object.assign({}, sessionStorage)})"""))
+        return {
+            "cookies":         [{k: c.get(k) for k in ("name", "value", "domain", "path", "expires",
+                                                       "httpOnly", "secure", "sameSite")} for c in cookies],
+            "origin":          pagina["origin"],
+            "url":             pagina["url"],
+            "user_agent":      pagina["ua"],
+            "local_storage":   pagina["local"],
+            "session_storage": pagina["sessao"],
+            "maquina":         platform.node(),
             "verificar":       True,
         }
 
@@ -956,6 +1029,10 @@ class App(ctk.CTk):
         self._blocos     = {}            # id do certificado → BlocoCertificado
         self._estrutura  = None
         self._minhas     = {}            # (cert, n) → {"token", "chrome"}: "Usar sessão" deste app
+        self._google     = None          # ChromeGoogle da criação de sessão Google em andamento
+        self._google_alvo = None         # None = sessão Google nova; n = recriar a sessão n
+        self._google_capturando = False
+        self._google_dados = None        # GET /api/google/sessoes
         self._carregando = False
         self._usuario    = None          # quem entrou: {id, email, nome, papel, permissoes} (None = app bloqueado)
         self._aba        = ABA_SESSOES
@@ -1003,7 +1080,8 @@ class App(ctk.CTk):
         conteudo.grid_columnconfigure(0, weight=1)
         self._estilo_tabelas()
         self._paginas = {}
-        for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas)):
+        for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas),
+                             (ABA_GOOGLE, self._montar_google)):
             pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
             pagina.grid(row=0, column=0, sticky="nsew")
             montar(pagina)
@@ -1089,6 +1167,12 @@ class App(ctk.CTk):
         habilitar(self._b_logar_pendentes, api.pode("logar"), COR_LOGAR)
         habilitar(self._b_verificar_todas, api.pode("verificar"))
         habilitar(self._b_liberar_sel, api.pode("liberar"), COR_INATIVA)
+        habilitar(self._b_google_criar, api.pode("logar"), COR_LOGAR)
+        habilitar(self._b_google_recriar, api.pode("logar"))
+        habilitar(self._b_google_verificar, api.pode("verificar"))
+        habilitar(self._b_google_verificar_todas, api.pode("verificar"))
+        habilitar(self._b_google_liberar, api.pode("liberar"), COR_INATIVA)
+        habilitar(self._b_google_apagar, api.pode("apagar"), COR_INATIVA)
         if self._dados:
             self._exibir(self._dados, silencioso=True)
 
@@ -1108,10 +1192,14 @@ class App(ctk.CTk):
             texto += f"\n\nVocê está usando {len(self._minhas)} sessão(ões): elas serão devolvidas."
         if self._login:
             texto += "\n\nO login em andamento será cancelado."
+        if self._google:
+            texto += "\n\nA criação da sessão Google em andamento será cancelada."
         if not messagebox.askyesno("Sair", texto):
             return
         if self._login:
             self._fim_login("Login cancelado (saiu do app).", avisar=False)
+        if self._google:
+            self._fim_google("", avisar=False)
         self._devolver_todas()
         self.atividade.fechar()
         self.atividade.enviar("saiu", sincrono=True)
@@ -1145,7 +1233,7 @@ class App(ctk.CTk):
                 messagebox.showwarning("API desatualizada", (
                     f"A API em {CONFIG['api_url']} é de uma versão antiga e não tem: {', '.join(sorted(faltando))}.\n\n"
                     "Na VM, na pasta do projeto, rode:\n"
-                    "    git pull origin portal-receitas-multi-sessions\n    docker compose up -d --build"))
+                    "    git pull origin master\n    docker compose up -d --build"))
             else:
                 self._api_info.configure(
                     text=f"API\n{CONFIG['api_url']}\n✓ versão {res.get('versao')}\n"
@@ -1181,7 +1269,8 @@ class App(ctk.CTk):
     def _montar_sessoes(self, aba):
         barra = ctk.CTkFrame(aba, fg_color="transparent")
         barra.pack(fill="x", pady=(0, 6))
-        ctk.CTkLabel(barra, text="Sessões", font=ctk.CTkFont(size=20, weight="bold")).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(barra, text="Sessões Certificado", font=ctk.CTkFont(size=20, weight="bold")).pack(
+            side="left", padx=(0, 16))
         self._b_logar_pendentes = ctk.CTkButton(barra, text="Logar pendentes", width=130, fg_color=COR_LOGAR,
                                                 command=lambda: self.logar_pendentes(None))
         self._b_logar_pendentes.pack(side="left")
@@ -1228,6 +1317,67 @@ class App(ctk.CTk):
         self._tab_espera = self._tabela(aba, [
             ("certificado", "Certificado", 200), ("posicao", "Posição", 70), ("cliente", "Automação", 280),
             ("desde", "Esperando desde", 160)], altura=6)
+
+    def _montar_google(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(barra, text="Sessões Google", font=ctk.CTkFont(size=20, weight="bold")).pack(
+            side="left", padx=(0, 16))
+        self._google_totais = ctk.CTkLabel(barra, text="", text_color="gray60")
+        self._google_totais.pack(side="left")
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right")
+        self._b_google_verificar_todas = ctk.CTkButton(barra, text="Verificar todas", width=120,
+                                                       command=self.verificar_google_todas)
+        self._b_google_verificar_todas.pack(side="right", padx=6)
+        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text_color="gray60", text=(
+            "Sessões do navegador Google Chrome, sem certificado e sem login, para as automações (até 30). "
+            "'Criar sessão' abre um Chrome limpo na página abaixo; quando ela terminar de carregar, clique em "
+            "'Capturar sessão'. As automações reservam essas sessões em /api/google/reservas."
+        )).pack(fill="x")
+
+        criar = ctk.CTkFrame(aba, fg_color="transparent")
+        criar.pack(fill="x", pady=(8, 6))
+        ctk.CTkLabel(criar, text="Página:").pack(side="left", padx=(0, 6))
+        self._google_url = ctk.CTkEntry(criar, width=520)
+        self._google_url.insert(0, URL_GOOGLE_PADRAO)
+        self._google_url.pack(side="left")
+        self._google_url.bind("<Return>", lambda _e: self.criar_sessao_google())
+        self._b_google_criar = ctk.CTkButton(criar, text="Criar sessão", width=130, fg_color=COR_LOGAR,
+                                             command=self.criar_sessao_google)
+        self._b_google_criar.pack(side="left", padx=8)
+
+        # Criação em andamento: Capturar sessão / Cancelar (ativos só durante uma criação)
+        captura = ctk.CTkFrame(aba)
+        captura.pack(fill="x", pady=(0, 6))
+        self._google_info = ctk.CTkLabel(captura, text="Nenhuma criação em andamento.", anchor="w", text_color="gray55")
+        self._google_info.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+        self._b_google_cancelar = ctk.CTkButton(captura, text="Cancelar", width=90, fg_color=COR_DESATIVADO,
+                                                hover_color="gray30", state="disabled", command=self.cancelar_google)
+        self._b_google_cancelar.pack(side="right", padx=(6, 12))
+        self._b_google_capturar = ctk.CTkButton(captura, text="Capturar sessão", width=150, fg_color=COR_DESATIVADO,
+                                                hover_color="#24804a", state="disabled",
+                                                command=self.capturar_sessao_google)
+        self._b_google_capturar.pack(side="right")
+
+        acoes = ctk.CTkFrame(aba, fg_color="transparent")
+        acoes.pack(fill="x", pady=(4, 0))
+        ctk.CTkLabel(acoes, text="Selecionada:", text_color="gray60").pack(side="left", padx=(0, 6))
+        self._b_google_recriar = ctk.CTkButton(acoes, text="Recriar", width=90,
+                                               command=lambda: self.criar_sessao_google(recriar=True))
+        self._b_google_recriar.pack(side="left")
+        self._b_google_verificar = ctk.CTkButton(acoes, text="Verificar", width=90, command=self.verificar_google)
+        self._b_google_verificar.pack(side="left", padx=6)
+        self._b_google_liberar = ctk.CTkButton(acoes, text="Liberar", width=90, fg_color=COR_INATIVA,
+                                               hover_color="#922b21", command=self.liberar_google)
+        self._b_google_liberar.pack(side="left")
+        self._b_google_apagar = ctk.CTkButton(acoes, text="Apagar", width=90, fg_color=COR_INATIVA,
+                                              hover_color="#922b21", command=self.apagar_google)
+        self._b_google_apagar.pack(side="left", padx=6)
+        self._tab_google = self._tabela(aba, [
+            ("sessao", "Sessão", 70), ("status", "Status", 110), ("cliente", "Situação", 340),
+            ("criada", "Criada em", 110), ("por", "Capturada por", 240), ("verificada", "Verificada", 110),
+            ("usos", "Usos", 60)])
+        self._tab_google.bind("<Double-1>", lambda _e: self.verificar_google())
 
     def _estilo_tabelas(self):
         escuro = ctk.get_appearance_mode() == "Dark"
@@ -1303,19 +1453,23 @@ class App(ctk.CTk):
         if self.bloqueado or self._carregando:
             return
         self._carregando = True
-        reservas = self._aba == ABA_RESERVAS
+        aba = self._aba
         if not silencioso:
-            self.status(f"Buscando {'reservas' if reservas else 'sessões'} em {CONFIG['api_url']}...")
+            o_que = {ABA_RESERVAS: "reservas", ABA_GOOGLE: "sessões Google"}.get(aba, "sessões")
+            self.status(f"Buscando {o_que} em {CONFIG['api_url']}...")
 
         def fim(res, erro):
             self._carregando = False
-            if reservas:
+            if aba == ABA_RESERVAS:
                 self._exibir_reservas(res, erro)
                 if not erro and not silencioso:
                     self.status(f"Atualizado {datetime.now():%H:%M:%S}")
+            elif aba == ABA_GOOGLE:
+                self._exibir_google(res, erro, silencioso)
             else:
                 self._exibir(res, erro, silencioso)
-        self.em_thread(api.reservas if reservas else api.sessions, fim)
+        trabalho = {ABA_RESERVAS: api.reservas, ABA_GOOGLE: api.google_sessoes}.get(aba, api.sessions)
+        self.em_thread(trabalho, fim)
 
     def _exibir(self, dados, erro=None, silencioso: bool = False):
         if erro:
@@ -1732,6 +1886,235 @@ class App(ctk.CTk):
             return self.devolver(cert_id, n)
         self.liberar(cert, n, valores[2])
 
+    # ── Sessões Google (sem certificado) ──────────────────────────────────────
+
+    def _exibir_google(self, dados, erro=None, silencioso: bool = False):
+        if erro:
+            if not isinstance(erro, SessaoExpirada):
+                self.status(f"Erro ao falar com a API: {erro}")
+            return
+        self._google_dados = dados
+        k = dados["contagem"]
+        partes = [f"{k['livres']} livre(s)", f"{k['ocupadas']} ocupada(s)"]
+        if k.get("verificando"):
+            partes.append(f"{k['verificando']} verificando")
+        if k.get("inativas"):
+            partes.append(f"{k['inativas']} inativa(s)")
+        if k.get("esperando"):
+            partes.append(f"{k['esperando']} automação(ões) esperando")
+        self._google_totais.configure(text=f"{k['total']} de {k['limite']} sessões: " + " · ".join(partes))
+        tabela = self._tab_google
+        vistos = []
+        for i, s in enumerate(dados["sessoes"]):
+            iid = str(s["sessao"])
+            vistos.append(iid)
+            status = "Verificando…" if s["verificando"] and s["status"] == "active" else \
+                ROTULO_STATUS.get(s["status"], (s["status"], None))[0]
+            if s["status"] == "busy" and s.get("reserva"):
+                r = s["reserva"]
+                situacao = f"em uso por {r.get('cliente')} · vence {formatar_hora(r.get('expira_em'))}"
+            else:
+                situacao = s.get("motivo") or s.get("ultimo_erro") or "—"
+            valores = (s["sessao"], status, situacao, formatar_data(s.get("logged_in_at")),
+                       s.get("capturada_por") or "—", formatar_data(s.get("last_check_at")), s.get("usos", 0))
+            tags = ("ruim",) if s["status"] == "inactive" else ()
+            if tabela.exists(iid):
+                tabela.item(iid, values=valores, tags=tags)
+                tabela.move(iid, "", i)
+            else:
+                tabela.insert("", i, iid=iid, values=valores, tags=tags)
+        for iid in tabela.get_children():
+            if iid not in vistos:
+                tabela.delete(iid)
+        if not silencioso:
+            self.status(f"Atualizado {datetime.now():%H:%M:%S}")
+
+    def _google_selecionada(self) -> dict | None:
+        sel = self._tab_google.selection()
+        if not sel:
+            self.status("Selecione uma sessão Google na tabela.")
+            return None
+        n = int(sel[0])
+        return next((s for s in (self._google_dados or {}).get("sessoes", []) if s["sessao"] == n), {"sessao": n})
+
+    def _barra_google(self, texto: str, ativo: bool):
+        self._google_info.configure(text=texto, text_color=("gray10", "gray90") if ativo else "gray55")
+        self._b_google_capturar.configure(state="normal" if ativo else "disabled",
+                                          fg_color=COR_ATIVA if ativo else COR_DESATIVADO)
+        self._b_google_cancelar.configure(state="normal" if ativo else "disabled",
+                                          fg_color="gray40" if ativo else COR_DESATIVADO)
+
+    def criar_sessao_google(self, recriar: bool = False):
+        """Abre um Chrome limpo na página do campo. recriar=True: a captura vai para a sessão selecionada."""
+        if not self.pode("logar"):
+            return
+        if self._google:
+            return self.status("Já tem uma criação de sessão Google em andamento: capture ou cancele antes.")
+        alvo = None
+        if recriar:
+            sel = self._google_selecionada()
+            if not sel:
+                return
+            if sel.get("status") == "busy":
+                return self.status(f"A sessão Google {sel['sessao']} está ocupada: libere antes de recriar.")
+            alvo = sel["sessao"]
+        else:
+            k = (self._google_dados or {}).get("contagem") or {}
+            if k and k.get("total", 0) >= k.get("limite", 30):
+                return messagebox.showwarning("Sessões Google", f"Já existem {k['total']} sessões Google (o limite). "
+                                                                f"Apague uma antes de criar outra.")
+        url = self._google_url.get().strip() or URL_GOOGLE_PADRAO
+        if "://" not in url:
+            url = "https://" + url
+        chrome = self._google = ChromeGoogle(url)
+        self._google_alvo = alvo
+        o_que = f"recriando a sessão Google {alvo}" if alvo else "criando uma sessão Google nova"
+        self.atividade.definir(o_que.capitalize())
+        self._b_google_criar.configure(state="disabled")
+        self._barra_google(f"Abrindo o Chrome ({o_que})...", False)
+        self.status(f"Abrindo o Chrome limpo em {url}...")
+
+        def aberto(_res, erro):
+            if self._google is not chrome:
+                return
+            if erro:
+                threading.Thread(target=chrome.fechar, daemon=True).start()
+                return self._fim_google(f"Erro ao abrir o Chrome: {erro}")
+            self._barra_google(f"Criação em andamento: {o_que} · {url}", True)
+            self.status("Espere a página terminar de carregar e clique em 'Capturar sessão'. Não precisa logar.")
+            threading.Thread(target=self._vigiar_google, args=(chrome,), daemon=True).start()
+        self.em_thread(chrome.abrir, aberto)
+
+    def _vigiar_google(self, chrome: ChromeGoogle):
+        """Cancela a criação se o Chrome for fechado (ou ficar aberto tempo demais sem captura)."""
+        fim, sem_chrome = time.time() + ESPERA_LOGIN_S, 0
+        while time.time() < fim and self._google is chrome:
+            time.sleep(2)
+            if self._google_capturando:
+                continue
+            sem_chrome = sem_chrome + 1 if chrome.abas() is None else 0
+            if sem_chrome >= 3 and self._google is chrome:
+                return self.after(0, lambda: self._fim_google("Chrome fechado — criação da sessão Google cancelada."))
+        if self._google is chrome:
+            self.after(0, lambda: self._fim_google(f"Criação cancelada: {ESPERA_LOGIN_S // 60} min sem captura."))
+
+    def capturar_sessao_google(self):
+        chrome, alvo = self._google, self._google_alvo
+        if not chrome or self._google_capturando:
+            return
+        self._google_capturando = True
+        self._b_google_capturar.configure(state="disabled")
+        self.status("Capturando a sessão do navegador e enviando para a API (a API abre a página para conferir)...")
+
+        def trabalho():
+            dados = chrome.capturar()
+            return api.google_recriar(alvo, dados) if alvo else api.google_criar(dados)
+
+        def fim(r, erro):
+            self._google_capturando = False
+            if self._google is not chrome:
+                return
+            if erro:
+                self._b_google_capturar.configure(state="normal")
+                msg = f"Não deu para salvar a sessão Google: {erro}"
+                self.status(msg + " (o Chrome continua aberto: tente de novo ou cancele)")
+                if not isinstance(erro, SessaoExpirada):
+                    messagebox.showerror("Sessões Google", msg)
+                return
+            threading.Thread(target=chrome.fechar, daemon=True).start()
+            if r["status"] == "active":
+                self._fim_google(f"✓ Sessão Google {r['sessao']} {'recriada' if alvo else 'criada'}: ATIVA "
+                                 f"({r.get('total_cookies')} cookie(s)).")
+            else:
+                self._fim_google(f"Sessão Google {r['sessao']} salva, mas a API não conseguiu abrir a página com ela: "
+                                 f"{r.get('motivo')}")
+            self.carregar(silencioso=True)
+        self.em_thread(trabalho, fim)
+
+    def cancelar_google(self):
+        if self._google:
+            self._fim_google("Criação da sessão Google cancelada.")
+
+    def _fim_google(self, mensagem: str, avisar: bool = True):
+        chrome, self._google, self._google_alvo = self._google, None, None
+        if chrome:
+            threading.Thread(target=chrome.fechar, daemon=True).start()
+        self._barra_google("Nenhuma criação em andamento.", False)
+        habilitar(self._b_google_criar, api.pode("logar"), COR_LOGAR)
+        if "sessão google" in (self.atividade.fazendo or "").lower():
+            self.atividade.definir(None)
+        if avisar and mensagem:
+            self.status(mensagem)
+
+    def verificar_google(self):
+        if not self.pode("verificar"):
+            return
+        s = self._google_selecionada()
+        if not s:
+            return
+        n = s["sessao"]
+        self.status(f"A API está abrindo a página com a sessão Google {n}...")
+
+        def fim(r, erro):
+            if erro:
+                self.status(f"Erro ao verificar a sessão Google {n}: {erro}")
+            else:
+                self.status(f"Sessão Google {n}: " + ("ATIVA" if r["ativa"] else f"INATIVA — {r.get('motivo')}"))
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.google_verificar(n), fim)
+
+    def verificar_google_todas(self):
+        if not self.pode("verificar"):
+            return
+        self.status("A API está verificando todas as sessões Google (pode levar alguns minutos)...")
+
+        def fim(r, erro):
+            if erro:
+                self.status(f"Erro ao verificar as sessões Google: {erro}")
+            else:
+                k = r["contagem"]
+                self.status(f"Verificação concluída: {k['livres']} livre(s), {k['ocupadas']} ocupada(s), "
+                            f"{k['inativas']} inativa(s).")
+                self._exibir_google(r, silencioso=True)
+        self.em_thread(api.google_verificar_todas, fim)
+
+    def liberar_google(self):
+        if not self.pode("liberar"):
+            return
+        s = self._google_selecionada()
+        if not s:
+            return
+        n = s["sessao"]
+        if s.get("status") != "busy":
+            return self.status(f"A sessão Google {n} não está ocupada.")
+        cliente = (s.get("reserva") or {}).get("cliente")
+        if not messagebox.askyesno("Liberar sessão Google",
+                                   f"Liberar a sessão Google {n}?\n\nEla está com '{cliente}'. A automação perde a "
+                                   f"reserva. Use só se ela travou. A sessão é verificada antes de voltar."):
+            return
+
+        def fim(_r, erro):
+            self.status(f"Erro ao liberar: {erro}" if erro else f"Sessão Google {n} liberada: verificando.")
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.google_liberar(n), fim)
+
+    def apagar_google(self):
+        if not self.pode("apagar"):
+            return
+        s = self._google_selecionada()
+        if not s:
+            return
+        n = s["sessao"]
+        if not messagebox.askyesno("Apagar sessão Google",
+                                   f"Apagar a sessão Google {n}?\n\nAs automações deixam de recebê-la. "
+                                   f"O número fica livre para a próxima sessão criada."):
+            return
+
+        def fim(_r, erro):
+            self.status(f"Erro ao apagar: {erro}" if erro else f"Sessão Google {n} apagada.")
+            self.carregar(silencioso=True)
+        self.em_thread(lambda: api.google_apagar(n), fim)
+
     # ── Fechar ────────────────────────────────────────────────────────────────
 
     def _devolver_todas(self):
@@ -1751,6 +2134,8 @@ class App(ctk.CTk):
             self._devolver_todas()
         if self._login:
             self._login.fechar()
+        if self._google:
+            self._google.fechar()
         if api.logado:
             self.atividade.fechar()
             self.atividade.enviar("saiu", sincrono=True)

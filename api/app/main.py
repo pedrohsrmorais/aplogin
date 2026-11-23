@@ -16,6 +16,10 @@ Fluxo:
   4. O session renewer (keepalive) abre a página com cada sessão ativa e livre de tempos em tempos.
      Se não conseguir entrar, ela fica "inactive" até alguém logar de novo.
 
+Sessões Google (rotas_google.py, /api/google/...): sessões do navegador Google Chrome, sem certificado e
+sem login, numa lista livre (até GOOGLE_MAX_SESSOES). Mesmo fluxo e mesmo formato de resposta; ficam em
+módulos próprios (google_*.py) para não mexer nas sessões de certificado.
+
 Quem chama (autorizacao.py):
   automações   header x-api-secret: pode tudo, como sempre
   app desktop  Authorization: Bearer <token do login central (apusers)>: conforme o papel
@@ -34,16 +38,17 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import acesso, aplogs, certificados, config, cookies, logs, navegador, reservas, rotas_acesso, session_status, store, web
+from . import google_reservas, google_store, rotas_google
 from .autorizacao import AUTOMACAO, exigir, rotulo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logs.configurar()                  # log técnico: memória (GET /api/logs) + DATA_DIR/logs/api.log
 logger = logging.getLogger("api")
 
-VERSAO   = "3.1.0"
+VERSAO   = "3.2.0"
 # O app desktop confere estes recursos no /api/health para avisar quando a API está desatualizada
 RECURSOS = ["login", "multi_sessoes", "reservas", "usar_sessao", "logs", "aplogs", "web", "login_central",
-            "download_app"]
+            "download_app", "sessoes_google"]
 
 
 # ── Ciclo de vida ─────────────────────────────────────────────────────────────
@@ -70,12 +75,15 @@ async def lifespan(_app: FastAPI):
     if not config.API_SECRET:
         raise RuntimeError("Defina a variável de ambiente API_SECRET (header x-api-secret).")
     store.preparar_diretorios()
+    google_store.preparar_diretorios()
     await navegador.iniciar()
     reservas.iniciar()
+    google_reservas.iniciar()
     total = len(certificados.todas_sessoes())
     logger.info(f"Navegador pronto | {len(certificados.listar())} certificados, {total} sessões | "
                 f"verificação: {config.URL_AUTORIZACOES}")
     tarefa = asyncio.create_task(_session_renewer()) if config.KEEPALIVE_INTERVALO_S > 0 else None
+    tarefa_google = asyncio.create_task(rotas_google.renewer()) if config.KEEPALIVE_INTERVALO_S > 0 else None
     aplogs.iniciar(VERSAO)          # heartbeat/logs para a aplogs (só com APLOGS_URL + APLOGS_KEY)
     papeis = asyncio.create_task(acesso.declarar_papeis())   # login central: confere a chave e declara os papéis
     try:
@@ -84,8 +92,11 @@ async def lifespan(_app: FastAPI):
         papeis.cancel()
         if tarefa:
             tarefa.cancel()
+        if tarefa_google:
+            tarefa_google.cancel()
         await acesso.encerrar()     # manda a atividade que ainda está na fila
         await reservas.encerrar()
+        await google_reservas.encerrar()
         await aplogs.encerrar()     # avisa a aplogs que foi desligamento normal (não queda)
         await navegador.encerrar()
 
@@ -112,6 +123,7 @@ async def _http_erro(_req: Request, exc: HTTPException):
 
 app.include_router(web.router)          # interface web: / e /web/... (entrada pelo login central)
 app.include_router(rotas_acesso.router) # app desktop: /api/auth/..., /api/eu, /api/atividade
+app.include_router(rotas_google.router) # sessões Google: /api/google/sessoes/..., /api/google/reservas/...
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -211,6 +223,7 @@ def _nome_sessao(cert: dict, n: int) -> str:
 async def health():
     return {"ok": True, "status": "online", "versao": VERSAO, "recursos": RECURSOS, "timestamp": store.agora_iso(),
             "sessoes_por_certificado": config.SESSOES_POR_CERTIFICADO, "aplogs": aplogs.situacao(),
+            "sessoes_google": {"limite": config.GOOGLE_MAX_SESSOES, "url": config.URL_SESSOES_GOOGLE},
             "login_central": {"configurado": acesso.configurado()}}
 
 

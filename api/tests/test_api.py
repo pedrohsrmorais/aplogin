@@ -105,8 +105,31 @@ def test_sessao_inexistente(client):
 
 
 def test_cookie_expirado_fica_inativo(client):
+    inicio = time.monotonic()
     r = client.post("/api/sessions/1/1/cookies", headers=H, json={"cookies": COOKIE_RUIM, **STORAGE}).json()
     assert r["status"] == "inactive" and "login" in r["motivo"]
+    assert time.monotonic() - inicio >= config.ESPERA_INATIVA_S   # insistiu antes de dar como inativa
+
+
+def _cookie(nome, valor):
+    return {"name": nome, "value": valor, "domain": "127.0.0.1", "path": "/", "expires": -1,
+            "httpOnly": False, "secure": False, "sameSite": "Lax"}
+
+
+def test_pagina_lenta_nao_derruba_a_sessao(client):
+    # A aba Recebidas mostra "Nenhum registro" por 7s antes de montar a tabela
+    login = {"cookies": COOKIE_OK + [_cookie("lento", "7")], **STORAGE}
+    r = client.post("/api/sessions/4/1/cookies", headers=H, json=login).json()
+    assert r.get("status") == "active", r
+    client.delete("/api/sessions/4/1", headers=H)
+
+
+def test_passar_pelo_login_e_voltar_nao_derruba_a_sessao(client):
+    # O gov.br manda para o login e volta sozinho para a página já logada
+    login = {"cookies": COOKIE_OK + [_cookie("sso", "1")], **STORAGE}
+    r = client.post("/api/sessions/5/1/cookies", headers=H, json=login).json()
+    assert r.get("status") == "active", r
+    client.delete("/api/sessions/5/1", headers=H)
 
 
 def test_sem_storage_fica_inativo(client):

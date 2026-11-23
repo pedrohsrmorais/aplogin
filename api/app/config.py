@@ -49,6 +49,9 @@ URL_AUTORIZACOES = os.getenv(
 HEADLESS          = _bool("HEADLESS", True)
 CHROMIUM_PATH     = os.getenv("CHROMIUM_PATH") or None   # vazio = Chromium do Playwright
 NAV_TIMEOUT_S     = _int("NAV_TIMEOUT_S", 45)            # tempo máx. para a página montar a tabela
+# A verificação insiste por esse tempo (desde que abre a página) antes de dar a sessão como
+# inativa: caiu no login ou a tabela veio vazia só conta se continuar assim depois disso.
+ESPERA_INATIVA_S  = max(0, _int("ESPERA_INATIVA_S", 40))
 MAX_PAGINAS       = _int("MAX_PAGINAS", 1)               # páginas da tabela "Recebidas" lidas na verificação
 MAX_PARALELO      = _int("MAX_PARALELO", 3)              # sessões verificadas ao mesmo tempo
 USER_AGENT_PADRAO = os.getenv(

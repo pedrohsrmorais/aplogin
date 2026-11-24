@@ -35,7 +35,7 @@ a = Analysis(
         (str(Path(customtkinter.__file__).parent), "customtkinter"),
         (str(EMBUTIDO), "."),
     ],
-    hiddenimports=["customtkinter", "PIL", "PIL._tkinter_finder", "websocket"],
+    hiddenimports=["customtkinter", "PIL", "PIL._tkinter_finder", "websocket", "chrome_local", "login_automatico"],
 )
 pyz = PYZ(a.pure, a.zipped_data)
 exe = EXE(

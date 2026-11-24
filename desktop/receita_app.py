@@ -24,6 +24,9 @@ O que faz:
     da Receita); com a página aberta, "Capturar sessão" envia cookies + storage + user agent para a API.
     As automações reservam essas sessões em /api/google/reservas, como as de certificado.
     (A página "Sessões" das sessões por certificado agora se chama "Sessões Certificado".)
+  - PÁGINA LOGIN AUTOMÁTICO: um robô que fica rodando e loga sozinho as sessões de certificado pendentes,
+    partindo de uma sessão Google: abre o portal, clica em "Entrar com gov.br", depois em "Seu certificado
+    digital", e o Chrome escolhe o certificado pela política AutoSelectCertificateForUrls (login_automatico.py).
 
 Entrada: login central do grupo (apusers), com e-mail e senha. O app manda para a API do aplogin, que
 fala com o apusers; o app NÃO carrega chave nenhuma (nem API_SECRET, nem a chave do apusers). Recebe só
@@ -45,8 +48,6 @@ import json
 import os
 import platform
 import re
-import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -57,7 +58,10 @@ from urllib.parse import urlparse
 
 import customtkinter as ctk
 import requests
-import websocket
+
+from chrome_local import CdpSessao, ChromeLocal, avaliar, capturar_pagina, injetar_sessao
+from login_automatico import LoginAutomatico, PoliticaCertificado, certificados_windows, \
+    escolher_certificado
 
 # ── Configuração ──────────────────────────────────────────────────────────────
 
@@ -117,7 +121,10 @@ PORTA_USAR_BASE  = 9400            # Chrome do "Usar sessão": 9400 + certificad
 PERFIS_DIR       = BASE_DIR / "_chrome_receita"
 URL_GOOGLE_PADRAO = "https://servicos.receitafederal.gov.br/"   # onde a sessão Google é criada (dá para trocar na tela)
 ABA_SESSOES, ABA_RESERVAS, ABA_GOOGLE = "Sessões Certificado", "Reservas", "Sessões Google"
-PAGINAS          = [ABA_SESSOES, ABA_GOOGLE, ABA_RESERVAS]
+ABA_AUTO         = "Login automático"
+PAGINAS          = [ABA_SESSOES, ABA_GOOGLE, ABA_AUTO, ABA_RESERVAS]
+PASTA_AUTO       = BASE_DIR / "_login_automatico"      # backup da política do Chrome + prints de erro
+LOG_AUTO_LINHAS  = 600                                 # linhas do log do login automático na tela
 INTERVALO_MS     = 5000            # atualização automática da página aberta
 RENOVAR_USO_S    = 10 * 60         # o "Usar sessão" renova a própria reserva a cada 10 min
 DURACAO_USO_S    = 30 * 60
@@ -128,16 +135,6 @@ OCIOSO_S         = 5 * 60          # sem mexer no app por isso = "ocioso" (o tem
 CORTE_TELA_S     = 5 * 60          # tela aberta há mais que isso: manda o pedaço (perde pouco se o app cair)
 ATIVIDADE_MS     = 60 * 1000       # presença + tempo de tela vão para a API a cada minuto
 MODULO           = "Gerenciador de sessões"
-
-CHROME_PATHS = [
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium-browser",
-    "/usr/bin/chromium",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-]
 
 COR_ATIVA   = "#2e9e5b"
 COR_INATIVA = "#c0392b"
@@ -331,6 +328,14 @@ class Api:
     def google_apagar(self, n: int) -> dict:
         return self._req("DELETE", f"/google/sessoes/{n}", timeout=15)
 
+    def google_reservar(self, cliente: str, duracao_s: int, esperar_s: int = 0) -> dict:
+        """Reserva uma sessão Google livre (o login automático parte dela)."""
+        return self._req("POST", "/google/reservas", timeout=esperar_s + 30, json={
+            "cliente": f"{cliente} ({self.cliente})", "duracao_s": duracao_s, "esperar_s": esperar_s})
+
+    def google_concluir(self, token: str, dados: dict | None = None) -> dict:
+        return self._req("POST", f"/google/reservas/{token}/concluir", json=dados or {}, timeout=15)
+
 
 api = Api(CONFIG["api_url"])
 
@@ -338,115 +343,37 @@ api = Api(CONFIG["api_url"])
 # ── Chrome local ──────────────────────────────────────────────────────────────
 #   ChromeLogin       porta 9333                  o operador faz o login e clica em "Capturar sessão"
 #   ChromeGoogle      porta 9350                  "Sessões Google": Chrome limpo, captura sem login
+#   ChromeAutomatico  porta 9370                  "Login automático" (login_automatico.py)
 #   ChromeSessao      porta 9400 + cert×50 + n    "Usar sessão": abre a página já logada com a sessão
-
-def encontrar_chrome() -> str:
-    for caminho in CHROME_PATHS:
-        if os.path.exists(caminho):
-            return caminho
-    raise RuntimeError("Google Chrome não encontrado. Instale o Chrome e tente de novo.")
+# O Chrome/CDP em si (abrir, abas, injetar, capturar) fica em chrome_local.py.
 
 
-def _cdp_http(porta: int, caminho: str, timeout: float = 2):
-    return requests.get(f"http://127.0.0.1:{porta}{caminho}", timeout=timeout).json()
+def aba_receita(chrome: ChromeLocal) -> dict | None:
+    for aba in chrome.abas() or []:
+        if urlparse(aba.get("url", "")).hostname == HOST_RECEITA:
+            return aba
+    return None
 
 
-class CdpSessao:
-    """Uma conexão CDP (websocket) com uma aba, para várias chamadas seguidas."""
-
-    def __init__(self, ws_url: str, timeout: float = 15):
-        self.ws  = websocket.create_connection(ws_url, timeout=timeout, suppress_origin=True)
-        self.seq = 0
-
-    def chamar(self, metodo: str, params: dict | None = None) -> dict:
-        self.seq += 1
-        self.ws.send(json.dumps({"id": self.seq, "method": metodo, "params": params or {}}))
-        while True:
-            msg = json.loads(self.ws.recv())
-            if msg.get("id") == self.seq:      # eventos e respostas antigas são ignorados
-                if "error" in msg:
-                    raise RuntimeError(f"CDP {metodo}: {msg['error'].get('message')}")
-                return msg.get("result", {})
-
-    def avaliar(self, expressao: str):
-        r = self.chamar("Runtime.evaluate", {"expression": expressao, "returnByValue": True})
-        return r.get("result", {}).get("value")
-
-    def fechar(self):
-        try:
-            self.ws.close()
-        except Exception:
-            pass
+def cnpj_logado(texto: str) -> str | None:
+    """CNPJ do cabeçalho da página de autorizações (o último antes de 'Minhas Autorizações')."""
+    corte = texto.find("Minhas Autoriza")
+    cnpjs = RE_CNPJ.findall(texto[:corte] if corte > 0 else "")
+    return so_digitos(cnpjs[-1]) if cnpjs else None
 
 
-def cdp(ws_url: str, metodo: str, params: dict | None = None, timeout: float = 15) -> dict:
-    """Uma chamada CDP avulsa numa aba do Chrome."""
-    s = CdpSessao(ws_url, timeout)
-    try:
-        return s.chamar(metodo, params)
-    finally:
-        s.fechar()
-
-
-def avaliar(ws_url: str, expressao: str):
-    r = cdp(ws_url, "Runtime.evaluate", {"expression": expressao, "returnByValue": True})
-    return r.get("result", {}).get("value")
-
-
-def fechar_chrome_debug(porta: int):
-    """Fecha o Chrome que estiver nesta porta de debug (o aberto antes pelo app)."""
-    try:
-        ws = _cdp_http(porta, "/json/version").get("webSocketDebuggerUrl")
-        if ws:
-            cdp(ws, "Browser.close", timeout=5)
-            time.sleep(1.5)
-    except Exception:
-        pass
-
-
-class ChromeLocal:
-    """Chrome com perfil limpo e porta de debug própria."""
-
-    def __init__(self, porta: int, perfil: Path, url_inicial: str, user_agent: str | None = None):
-        self.porta, self.perfil, self.url_inicial = porta, perfil, url_inicial
-        self.user_agent = user_agent
-        self.processo   = None
-
-    def abrir(self):
-        fechar_chrome_debug(self.porta)
-        if self.perfil.exists():
-            shutil.rmtree(self.perfil, ignore_errors=True)
-        extras = [f"--user-agent={self.user_agent}"] if self.user_agent else []
-        self.processo = subprocess.Popen(
-            [encontrar_chrome(), self.url_inicial,
-             f"--remote-debugging-port={self.porta}", f"--user-data-dir={self.perfil}",
-             "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-             "--start-maximized", "--remote-allow-origins=*", *extras],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        for _ in range(40):
-            if self.abas():
-                return
-            time.sleep(0.5)
-        raise RuntimeError("O Chrome não respondeu na porta de debug.")
-
-    def abas(self) -> list[dict] | None:
-        """Abas abertas; None = Chrome fechado."""
-        try:
-            return [a for a in _cdp_http(self.porta, "/json") if a.get("type") == "page"]
-        except Exception:
-            return None
-
-    def aba_receita(self) -> dict | None:
-        for aba in self.abas() or []:
-            if urlparse(aba.get("url", "")).hostname == HOST_RECEITA:
-                return aba
-        return None
-
-    def fechar(self):
-        fechar_chrome_debug(self.porta)
-        if self.processo and self.processo.poll() is None:
-            self.processo.terminate()
+def capturar_login(chrome: ChromeLocal) -> dict:
+    """Cookies do gov.br + storage da página + user agent + CNPJ logado (o que a API recebe no login)."""
+    aba = aba_receita(chrome)
+    if not aba:
+        raise RuntimeError(f"nenhuma aba do {HOST_RECEITA} aberta. Termine o login e abra a página "
+                           f"'Minhas Autorizações de Acesso' antes de capturar.")
+    dados = capturar_pagina(aba["webSocketDebuggerUrl"], DOMINIO_COOKIES)
+    if not dados["cookies"]:
+        raise RuntimeError("nenhum cookie do gov.br no navegador — o login foi concluído?")
+    dados["titular_cnpj"] = cnpj_logado(dados.pop("texto"))
+    dados["verificar"] = True
+    return dados
 
 
 class ChromeLogin(ChromeLocal):
@@ -455,6 +382,9 @@ class ChromeLogin(ChromeLocal):
 
     def __init__(self, cert_id: int, n: int):
         super().__init__(PORTA_CDP, PERFIS_DIR / f"login_{cert_id}_{n}", URL_AUTORIZACOES)
+
+    def aba_receita(self) -> dict | None:
+        return aba_receita(self)
 
     def na_pagina_autorizacoes(self) -> bool:
         aba = self.aba_receita()
@@ -467,33 +397,7 @@ class ChromeLogin(ChromeLocal):
         return "Minhas Autoriza" in texto
 
     def capturar(self) -> dict:
-        """Cookies do navegador + storage da página + user agent + CNPJ logado."""
-        aba = self.aba_receita()
-        if not aba:
-            raise RuntimeError(f"nenhuma aba do {HOST_RECEITA} aberta. Termine o login e abra a página "
-                               f"'Minhas Autorizações de Acesso' antes de capturar.")
-        ws = aba["webSocketDebuggerUrl"]
-        cookies = cdp(ws, "Network.getAllCookies").get("cookies", [])
-        cookies = [c for c in cookies if str(c.get("domain", "")).lstrip(".").endswith(DOMINIO_COOKIES)]
-        if not cookies:
-            raise RuntimeError("nenhum cookie do gov.br no navegador — o login foi concluído?")
-        pagina = json.loads(avaliar(ws, """JSON.stringify({
-            origin: location.origin, url: location.href, ua: navigator.userAgent,
-            local: Object.assign({}, localStorage), sessao: Object.assign({}, sessionStorage),
-            texto: document.body ? document.body.innerText : ''})"""))
-        corte = pagina["texto"].find("Minhas Autoriza")
-        cnpjs = RE_CNPJ.findall(pagina["texto"][:corte] if corte > 0 else "")
-        return {
-            "cookies":         [{k: c.get(k) for k in ("name", "value", "domain", "path", "expires",
-                                                       "httpOnly", "secure", "sameSite")} for c in cookies],
-            "origin":          pagina["origin"],
-            "url":             pagina["url"],
-            "user_agent":      pagina["ua"],
-            "local_storage":   pagina["local"],
-            "session_storage": pagina["sessao"],
-            "titular_cnpj":    so_digitos(cnpjs[-1]) if cnpjs else None,
-            "verificar":       True,
-        }
+        return capturar_login(self)
 
 
 class ChromeGoogle(ChromeLocal):
@@ -519,36 +423,13 @@ class ChromeGoogle(ChromeLocal):
         aba = self.aba_alvo()
         if not aba:
             raise RuntimeError("nenhuma página aberta no Chrome. Abra a página e tente de novo.")
-        ws = aba["webSocketDebuggerUrl"]
-        cookies = cdp(ws, "Network.getAllCookies").get("cookies", [])
-        if not cookies:
+        dados = capturar_pagina(aba["webSocketDebuggerUrl"])
+        dados.pop("texto", None)
+        if not dados["cookies"]:
             raise RuntimeError("o navegador ainda não tem nenhum cookie — espere a página carregar e capture de novo.")
-        pagina = json.loads(avaliar(ws, """JSON.stringify({
-            origin: location.origin, url: location.href, ua: navigator.userAgent,
-            local: Object.assign({}, localStorage), sessao: Object.assign({}, sessionStorage)})"""))
-        return {
-            "cookies":         [{k: c.get(k) for k in ("name", "value", "domain", "path", "expires",
-                                                       "httpOnly", "secure", "sameSite")} for c in cookies],
-            "origin":          pagina["origin"],
-            "url":             pagina["url"],
-            "user_agent":      pagina["ua"],
-            "local_storage":   pagina["local"],
-            "session_storage": pagina["sessao"],
-            "maquina":         platform.node(),
-            "verificar":       True,
-        }
-
-
-def _script_storage(origin: str, local: dict, sessao: dict) -> str:
-    """Roda antes do JS da página: devolve o localStorage/sessionStorage do login."""
-    return (
-        "(() => { const origem = %s, local = %s, sessao = %s;"
-        " if (location.origin !== origem) return;"
-        " for (const [k, v] of Object.entries(local)) localStorage.setItem(k, v);"
-        " for (const [k, v] of Object.entries(sessao))"
-        "   if (sessionStorage.getItem(k) === null) sessionStorage.setItem(k, v); })();"
-        % (json.dumps(origin), json.dumps(local), json.dumps(sessao))
-    )
+        dados["maquina"] = platform.node()
+        dados["verificar"] = True
+        return dados
 
 
 class ChromeSessao(ChromeLocal):
@@ -567,22 +448,7 @@ class ChromeSessao(ChromeLocal):
             raise RuntimeError("o Chrome abriu sem nenhuma aba")
         s = CdpSessao(aba["webSocketDebuggerUrl"], timeout=30)
         try:
-            recusados = 0
-            for c in cred.get("cookies") or []:
-                param = {k: c[k] for k in ("name", "value", "domain", "path", "secure", "httpOnly") if k in c}
-                if c.get("sameSite") in ("Strict", "Lax", "None"):
-                    param["sameSite"] = c["sameSite"]
-                if isinstance(c.get("expires"), (int, float)) and c["expires"] > 0:
-                    param["expires"] = c["expires"]
-                try:
-                    if not s.chamar("Network.setCookie", param).get("success", True):
-                        recusados += 1
-                except RuntimeError:
-                    recusados += 1
-            if cred.get("origin") and (cred.get("local_storage") or cred.get("session_storage")):
-                s.chamar("Page.enable")   # sem isto o Chrome aceita o script mas não o executa
-                s.chamar("Page.addScriptToEvaluateOnNewDocument", {"source": _script_storage(
-                    cred["origin"], cred.get("local_storage") or {}, cred.get("session_storage") or {})})
+            recusados = injetar_sessao(s, cred)
             s.chamar("Page.navigate", {"url": cred.get("url_verificacao") or URL_AUTORIZACOES})
             # Mantém a conexão até a página montar (o script de storage vale enquanto ela existir)
             url = ""
@@ -1038,6 +904,11 @@ class App(ctk.CTk):
         self._aba        = ABA_SESSOES
         self._perdendo   = False         # já avisando que a sessão caiu (não abre dois diálogos)
         self.atividade   = Atividade(self)
+        self._auto       = LoginAutomatico(
+            api, capturar_login, PERFIS_DIR, PASTA_AUTO, URL_AUTORIZACOES, self._evento_auto,
+            pode_logar=lambda: self._login is None, erros_fatais=(SessaoExpirada,))
+        self._auto_checks = {}           # id do certificado → BooleanVar (certificados do login automático)
+        self._auto_estrutura = None
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -1081,7 +952,7 @@ class App(ctk.CTk):
         self._estilo_tabelas()
         self._paginas = {}
         for nome, montar in ((ABA_SESSOES, self._montar_sessoes), (ABA_RESERVAS, self._montar_reservas),
-                             (ABA_GOOGLE, self._montar_google)):
+                             (ABA_GOOGLE, self._montar_google), (ABA_AUTO, self._montar_auto)):
             pagina = ctk.CTkFrame(conteudo, fg_color="transparent")
             pagina.grid(row=0, column=0, sticky="nsew")
             montar(pagina)
@@ -1173,6 +1044,7 @@ class App(ctk.CTk):
         habilitar(self._b_google_verificar_todas, api.pode("verificar"))
         habilitar(self._b_google_liberar, api.pode("liberar"), COR_INATIVA)
         habilitar(self._b_google_apagar, api.pode("apagar"), COR_INATIVA)
+        self._botoes_auto()
         if self._dados:
             self._exibir(self._dados, silencioso=True)
 
@@ -1194,12 +1066,15 @@ class App(ctk.CTk):
             texto += "\n\nO login em andamento será cancelado."
         if self._google:
             texto += "\n\nA criação da sessão Google em andamento será cancelada."
+        if self._auto.rodando:
+            texto += "\n\nO login automático será parado."
         if not messagebox.askyesno("Sair", texto):
             return
         if self._login:
             self._fim_login("Login cancelado (saiu do app).", avisar=False)
         if self._google:
             self._fim_google("", avisar=False)
+        self._parar_auto(esperar=True)
         self._devolver_todas()
         self.atividade.fechar()
         self.atividade.enviar("saiu", sincrono=True)
@@ -1466,6 +1341,8 @@ class App(ctk.CTk):
                     self.status(f"Atualizado {datetime.now():%H:%M:%S}")
             elif aba == ABA_GOOGLE:
                 self._exibir_google(res, erro, silencioso)
+            elif aba == ABA_AUTO:
+                self._exibir_auto(res, erro, silencioso)
             else:
                 self._exibir(res, erro, silencioso)
         trabalho = {ABA_RESERVAS: api.reservas, ABA_GOOGLE: api.google_sessoes}.get(aba, api.sessions)
@@ -1608,7 +1485,13 @@ class App(ctk.CTk):
         self.logar(*fila[0], em_sequencia=True)
 
     def logar(self, cert: dict, n: int, em_sequencia: bool = False):
-        if not self.pode("logar") or not self._ocupar():
+        if not self.pode("logar"):
+            return
+        if self._auto.logando:
+            self._fila = []
+            return self.status("O login automático está logando uma sessão agora (com a seleção automática do "
+                               "certificado ligada no Chrome). Espere ele terminar, ou pare o robô, e tente de novo.")
+        if not self._ocupar():
             return
         self.atividade.definir(f"Logando {cert['id']}. {cert['nome']} · sessão {n}")
         if not em_sequencia:
@@ -2115,6 +1998,257 @@ class App(ctk.CTk):
             self.carregar(silencioso=True)
         self.em_thread(lambda: api.google_apagar(n), fim)
 
+    # ── Login automático ──────────────────────────────────────────────────────
+
+    def _montar_auto(self, aba):
+        barra = ctk.CTkFrame(aba, fg_color="transparent")
+        barra.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(barra, text="Login automático", font=ctk.CTkFont(size=20, weight="bold")).pack(
+            side="left", padx=(0, 16))
+        self._auto_estado = ctk.CTkLabel(barra, text="● Parado", text_color=COR_NEUTRA,
+                                         font=ctk.CTkFont(weight="bold"))
+        self._auto_estado.pack(side="left", padx=(0, 12))
+        self._b_auto_iniciar = ctk.CTkButton(barra, text="▶ Iniciar", width=110, fg_color=COR_ATIVA,
+                                             hover_color="#24804a", command=self.iniciar_auto)
+        self._b_auto_iniciar.pack(side="left")
+        self._b_auto_parar = ctk.CTkButton(barra, text="■ Parar", width=100, fg_color=COR_DESATIVADO,
+                                           hover_color="#922b21", state="disabled", command=self.parar_auto)
+        self._b_auto_parar.pack(side="left", padx=6)
+        ctk.CTkButton(barra, text="↻ Atualizar", width=100, command=self.carregar).pack(side="right")
+        ctk.CTkLabel(aba, anchor="w", justify="left", wraplength=1050, text_color="gray60", text=(
+            "Robô que fica rodando e loga sozinho as sessões de certificado inativas ou sem login, uma por vez. "
+            "Para cada uma: reserva uma sessão Google, abre o Chrome com ela no portal da Receita, clica em "
+            "'Entrar com gov.br' e em 'Seu certificado digital'. O certificado é escolhido sozinho (política "
+            "AutoSelectCertificateForUrls do Chrome, ligada só durante o login). Depois envia a sessão para a API, "
+            "como o 'Capturar sessão'. Precisa dos certificados instalados NESTA máquina."
+        )).pack(fill="x")
+
+        config = ctk.CTkFrame(aba)
+        config.pack(fill="x", pady=(8, 4))
+        linha = ctk.CTkFrame(config, fg_color="transparent")
+        linha.pack(fill="x", padx=12, pady=(6, 2))
+        ctk.CTkLabel(linha, text="Certificados:", font=ctk.CTkFont(weight="bold")).pack(side="left", anchor="n",
+                                                                                        padx=(0, 8), pady=2)
+        self._auto_certs = ctk.CTkFrame(linha, fg_color="transparent")
+        self._auto_certs.pack(side="left", fill="x")
+        ctk.CTkLabel(self._auto_certs, text="(carregando...)", text_color="gray55").grid(row=0, column=0)
+        opcoes = ctk.CTkFrame(config, fg_color="transparent")
+        opcoes.pack(fill="x", padx=12, pady=(2, 8))
+        ctk.CTkLabel(opcoes, text="Esperar alguém resolver um hCaptcha por até").pack(side="left")
+        self._auto_captcha = ctk.CTkEntry(opcoes, width=56)
+        self._auto_captcha.insert(0, str(self._auto.espera_captcha_s))
+        self._auto_captcha.pack(side="left", padx=4)
+        ctk.CTkLabel(opcoes, text="s (0 = desiste na hora e tenta depois)").pack(side="left")
+        ctk.CTkButton(opcoes, text="Certificados desta máquina", width=190, fg_color="gray40", hover_color="gray30",
+                      command=self.certificados_maquina).pack(side="left", padx=(24, 6))
+        self._b_auto_preparar = ctk.CTkButton(opcoes, text="Preparar esta máquina", width=170, fg_color="gray40",
+                                              hover_color="gray30", command=self.preparar_maquina)
+        self._b_auto_preparar.pack(side="left")
+
+        self._auto_etapa = ctk.CTkLabel(aba, text="Parado.", anchor="w", justify="left", wraplength=1050,
+                                        font=ctk.CTkFont(size=14, weight="bold"))
+        self._auto_etapa.pack(fill="x", pady=(6, 0))
+        self._auto_contagem = ctk.CTkLabel(aba, text="", anchor="w", text_color="gray60")
+        self._auto_contagem.pack(fill="x")
+        ctk.CTkLabel(aba, text="Sessões pendentes", anchor="w", font=ctk.CTkFont(size=15, weight="bold")).pack(
+            fill="x", pady=(6, 0))
+        self._tab_auto = self._tabela(aba, [
+            ("certificado", "Certificado", 220), ("sessao", "Sessão", 70), ("status", "Status", 100),
+            ("cliente", "Robô", 420)], altura=7)
+        ctk.CTkLabel(aba, text="Log", anchor="w", font=ctk.CTkFont(size=15, weight="bold")).pack(fill="x", pady=(8, 0))
+        self._auto_log = ctk.CTkTextbox(aba, height=180, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
+        self._auto_log.pack(fill="both", expand=True, pady=(2, 0))
+        self._auto_log.configure(state="disabled")
+
+    def _botoes_auto(self):
+        rodando = self._auto.rodando
+        pode = api.pode("logar") and api.pode("usar")
+        habilitar(self._b_auto_iniciar, pode and not rodando, COR_ATIVA)
+        self._b_auto_parar.configure(state="normal" if rodando else "disabled",
+                                     fg_color=COR_INATIVA if rodando else COR_DESATIVADO)
+        self._auto_estado.configure(text="● Rodando" if rodando else "● Parado",
+                                    text_color=COR_ATIVA if rodando else COR_NEUTRA)
+        for caixa in self._auto_certs.winfo_children():
+            if isinstance(caixa, ctk.CTkCheckBox):
+                caixa.configure(state="disabled" if rodando else "normal")
+        self._auto_captcha.configure(state="disabled" if rodando else "normal")
+
+    def _exibir_auto(self, dados, erro=None, silencioso: bool = False):
+        if erro:
+            if not isinstance(erro, SessaoExpirada):
+                self.status(f"Erro ao falar com a API: {erro}")
+            return
+        self._dados = dados
+        certs = [b["certificado"] for b in dados["certificados"]]
+        estrutura = [c["id"] for c in certs]
+        if estrutura != self._auto_estrutura:            # monta as caixas dos certificados (todas marcadas)
+            for w in self._auto_certs.winfo_children():
+                w.destroy()
+            anteriores = {cid: v.get() for cid, v in self._auto_checks.items()}
+            self._auto_checks = {}
+            for i, c in enumerate(certs):
+                var = ctk.BooleanVar(value=anteriores.get(c["id"], True))
+                ctk.CTkCheckBox(self._auto_certs, text=f"{c['id']}. {c['nome']}", variable=var, width=170).grid(
+                    row=i // 5, column=i % 5, sticky="w", padx=4, pady=2)
+                self._auto_checks[c["id"]] = var
+            self._auto_estrutura = estrutura
+            self._botoes_auto()
+        tabela, vistos, i = self._tab_auto, [], 0
+        escolhidos = self._auto.certificados
+        for b in dados["certificados"]:
+            c = b["certificado"]
+            for s in b["sessoes"]:
+                n = s["sessao"]
+                if not pendente(s) and self._auto.alvo != (c["id"], n):
+                    continue
+                if self._auto.alvo == (c["id"], n):
+                    robo = "▶ logando agora"
+                elif not self._auto.rodando:
+                    robo = "—"
+                elif escolhidos is not None and c["id"] not in escolhidos:
+                    robo = "fora da seleção"
+                elif (espera := self._auto.espera(c["id"], n)):
+                    robo = f"espera até {datetime.fromtimestamp(espera[0]):%H:%M}  ·  {espera[1][:140]}"
+                else:
+                    robo = "na fila"
+                motivo = s.get("motivo") or ""
+                if motivo and robo in ("—", "na fila"):
+                    robo += f"  ·  {motivo[:120]}"
+                iid = f"{c['id']}-{n}"
+                vistos.append(iid)
+                valores = (f"{c['id']}. {c['nome']}", n, ROTULO_STATUS.get(status_exibido(s), (s["status"],))[0], robo)
+                if tabela.exists(iid):
+                    tabela.item(iid, values=valores)
+                    tabela.move(iid, "", i)
+                else:
+                    tabela.insert("", i, iid=iid, values=valores)
+                i += 1
+        for iid in tabela.get_children():
+            if iid not in vistos:
+                tabela.delete(iid)
+        k = self._auto.contagem
+        self._auto_contagem.configure(text=f"{i} sessão(ões) pendente(s)  ·  nesta execução: {k['sucessos']} logada(s), "
+                                           f"{k['falhas']} falha(s)")
+        if not silencioso:
+            self.status(f"Atualizado {datetime.now():%H:%M:%S}")
+
+    def _evento_auto(self, tipo: str, texto: str, extra: dict):
+        """Vem da thread do robô: passa para a thread da tela."""
+        try:
+            self.after(0, lambda: self._evento_auto_tela(tipo, texto, extra))
+        except (RuntimeError, TclError):
+            pass                                          # app fechando
+
+    def _evento_auto_tela(self, tipo: str, texto: str, extra: dict):
+        if tipo == "log":
+            self._log_auto(texto)
+        elif tipo == "etapa":
+            self._auto_etapa.configure(text=texto)
+        elif tipo == "alvo":
+            self.atividade.definir(f"Login automático: {texto}")
+        elif tipo in ("sucesso", "falha"):
+            self.atividade.definir("Login automático")
+            if self._aba in (ABA_AUTO, ABA_SESSOES):
+                self.after(800, lambda: self.carregar(silencioso=True))   # depois que o robô solta a sessão
+        elif tipo == "fim":
+            self._auto_etapa.configure(text=texto)
+            if (self.atividade.fazendo or "").startswith("Login automático"):
+                self.atividade.definir(None)
+            self._botoes_auto()
+            self.status(texto)
+            if self._aba == ABA_AUTO:
+                self.carregar(silencioso=True)
+
+    def _log_auto(self, texto: str):
+        caixa = self._auto_log
+        caixa.configure(state="normal")
+        caixa.insert("end", f"{datetime.now():%d/%m %H:%M:%S}  {texto}\n")
+        linhas = int(caixa.index("end-1c").split(".")[0])
+        if linhas > LOG_AUTO_LINHAS:
+            caixa.delete("1.0", f"{linhas - LOG_AUTO_LINHAS}.0")
+        caixa.see("end")
+        caixa.configure(state="disabled")
+
+    def iniciar_auto(self):
+        if not self.pode("logar") or not self.pode("usar"):
+            return
+        if self._auto.rodando:
+            return
+        certs = {cid for cid, var in self._auto_checks.items() if var.get()}
+        if not self._auto_checks:
+            return self.status("Carregando os certificados... tente de novo em instantes.")
+        if not certs:
+            return self.status("Marque pelo menos um certificado para o login automático.")
+        try:
+            espera = max(0, min(600, int(self._auto_captcha.get().strip() or 0)))
+        except ValueError:
+            return self.status("O tempo de espera do hCaptcha precisa ser um número de segundos.")
+        nomes = ", ".join(str(c) for c in sorted(certs))
+        if not messagebox.askyesno("Login automático", (
+                f"Iniciar o login automático para os certificados {nomes}?\n\n"
+                "O robô loga, uma por vez, as sessões inativas ou sem login, usando as sessões Google como ponto de "
+                "partida. Ele abre e fecha o Chrome nesta máquina: evite usar o login manual enquanto ele roda.\n\n"
+                "Ele fica rodando até você clicar em 'Parar' (ou sair/fechar o app).")):
+            return
+        self._auto.espera_captcha_s = espera
+        self._auto.iniciar(certs)
+        self.atividade.definir("Login automático")
+        self._botoes_auto()
+        self.status("Login automático iniciado.")
+
+    def parar_auto(self):
+        if self._auto.rodando:
+            self._auto.parar()
+            self._auto_etapa.configure(text="Parando (fechando o Chrome do login em andamento)...")
+            self.status("Parando o login automático...")
+
+    def _parar_auto(self, esperar: bool = False):
+        if self._auto.rodando:
+            self._auto.parar()
+            if esperar:
+                self._auto.esperar_parar(15)
+
+    def certificados_maquina(self):
+        """Mostra qual certificado do Windows o robô vai usar para cada certificado cadastrado."""
+        certs = [b["certificado"] for b in (self._dados or {}).get("certificados", [])]
+        if not certs:
+            return self.status("Carregando os certificados... tente de novo em instantes.")
+        self.status("Lendo os certificados instalados no Windows...")
+
+        def fim(lista, erro):
+            if erro:
+                return messagebox.showerror("Certificados desta máquina", str(erro))
+            linhas = []
+            for c in certs:
+                try:
+                    cw = escolher_certificado(c["cnpj"], lista)
+                    linhas.append(f"✓ {c['id']}. {c['nome']}: {cw['cn']}\n      emissor {cw.get('emissor_cn')} · "
+                                  f"vence {formatar_data(cw.get('validade'))}")
+                except Exception as e:
+                    linhas.append(f"✗ {c['id']}. {c['nome']}: {e}")
+            self.status(f"{len(lista)} certificado(s) com chave privada no Windows.")
+            messagebox.showinfo("Certificados desta máquina", "\n".join(linhas))
+        self.em_thread(certificados_windows, fim)
+
+    def preparar_maquina(self):
+        """Uma vez por máquina: libera o usuário a gravar a política do Chrome (pede o administrador)."""
+        if not messagebox.askyesno("Preparar esta máquina", (
+                "O login automático grava, durante cada login, a política do Chrome que escolhe o certificado "
+                "(AutoSelectCertificateForUrls, no registro do usuário). Em muitas máquinas o Windows deixa essa "
+                "parte do registro só para leitura.\n\n"
+                "Preparar cria a chave e dá permissão de escrita ao seu usuário. O Windows vai pedir o "
+                "administrador (uma vez só). Continuar?")):
+            return
+        self.status("Preparando a máquina (confirme a janela do administrador)...")
+
+        def fim(_r, erro):
+            if erro:
+                self.status(f"Preparação falhou: {erro}")
+                return messagebox.showerror("Preparar esta máquina", str(erro))
+            self.status("✓ Máquina preparada: o login automático já pode gravar a política do Chrome.")
+            messagebox.showinfo("Preparar esta máquina", "Pronto. O login automático já pode escolher o certificado.")
+        self.em_thread(PoliticaCertificado.preparar_maquina, fim)
+
     # ── Fechar ────────────────────────────────────────────────────────────────
 
     def _devolver_todas(self):
@@ -2131,11 +2265,15 @@ class App(ctk.CTk):
             if not messagebox.askyesno("Fechar", f"Você está usando {len(self._minhas)} sessão(ões). "
                                                  f"Fechar o app devolve todas. Continuar?"):
                 return
+        if self._auto.rodando and not messagebox.askyesno("Fechar", "O login automático está rodando. "
+                                                                    "Fechar o app para o robô. Continuar?"):
+            return
             self._devolver_todas()
         if self._login:
             self._login.fechar()
         if self._google:
             self._google.fechar()
+        self._parar_auto(esperar=True)
         if api.logado:
             self.atividade.fechar()
             self.atividade.enviar("saiu", sincrono=True)

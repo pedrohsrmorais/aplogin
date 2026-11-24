@@ -6,6 +6,8 @@
 - faz o login de cada sessão: o operador resolve o gov.br no Chrome e o app envia a sessão para a API;
 - cria as **sessões Google**: sessões do navegador sem certificado e sem login (até 30), que as automações também
   reservam.
+- roda o **login automático**: um robô que loga sozinho as sessões pendentes, partindo das sessões Google e escolhendo
+  o certificado pela política do Chrome.
 
 > Os arquivos `ecac_launcher.*` desta pasta são do fluxo antigo (eCAC) e não fazem parte do app novo.
 
@@ -90,7 +92,7 @@ a cada minuto, a presença: a página aberta e o que está fazendo, como "Logand
 - No painel lateral, embaixo, aparecem a versão da API e quantas sessões cada certificado tem. Se a API estiver
   desatualizada, o app avisa o que rodar na VM.
 
-Navegação pelo painel lateral: **Sessões Certificado · Sessões Google · Reservas**. A página aberta se atualiza
+Navegação pelo painel lateral: **Sessões Certificado · Sessões Google · Login automático · Reservas**. A página aberta se atualiza
 sozinha a cada 5 segundos.
 
 ### Página Sessões Certificado
@@ -169,3 +171,59 @@ motivo de estar inativa), quando foi criada, quem capturou, a última verificaç
   (9400+), para não brigar com eles.
 - Uma criação por vez.
 - Fechar o Chrome, **Sair** ou fechar o app cancela a criação em andamento.
+
+### Página Login automático
+Um robô que **fica rodando** e loga sozinho as sessões de certificado **inativas ou sem login**, uma por vez, partindo
+das **sessões Google**. Roda no app, com o seu usuário (precisa do papel `operador`: logar + usar), na máquina onde
+estão os certificados.
+
+Para cada sessão pendente (ordem: certificado 1, sessões 1, 2…; depois o certificado 2…):
+1. Reserva uma **sessão Google** livre (`POST /api/google/reservas`, cliente "login automático (…)").
+2. Abre um Chrome **limpo** (porta 9370) com o user agent, os cookies e o storage dessa sessão Google, na página
+   inicial do portal (`servicos.receitafederal.gov.br`).
+3. Clica em **Entrar com gov.br** e, no SSO (`sso.acesso.gov.br`), em **Seu certificado digital**. Os cliques são
+   eventos de mouse "de verdade" (CDP `Input.dispatchMouseEvent`), não `element.click()`.
+4. A janela nativa **"Selecione um certificado"** é respondida pelo próprio Chrome: durante esse login o app grava a
+   política [`AutoSelectCertificateForUrls`](https://chromeenterprise.google/policies/#AutoSelectCertificateForUrls)
+   no registro (`HKCU\Software\Policies\Google\Chrome\AutoSelectCertificateForUrls`), apontando para o certificado do
+   CNPJ:
+   ```json
+   {"pattern": "https://[*.]acesso.gov.br", "filter": {"SUBJECT": {"CN": "AUDIT TECNOLOGIA LTDA:44158057000199"}, "ISSUER": {"CN": "AC SyngularID Multipla"}}}
+   ```
+   O CN vem do repositório de certificados do Windows (*Pessoal* do usuário, só os com chave privada): o e-CNPJ traz o
+   CNPJ no CN. Entre vários do mesmo CNPJ, vale o válido que vence por último. Assim que o gov.br devolve para o portal,
+   a política é apagada e o que havia antes na chave volta (o backup fica em `_login_automatico\politica_backup.json`
+   até ser devolvido, inclusive se o app cair no meio).
+5. Abre **Minhas Autorizações de Acesso**, confere o CNPJ logado e envia a sessão para a API, igual ao
+   *Capturar sessão*. A API testa na hora.
+6. Fecha o Chrome e devolve a sessão Google (sem os cookies do login: ela continua sendo uma sessão sem login).
+
+Depois de logar as pendentes de um certificado, o robô **confere** o certificado (como o *Logar pendentes*). Se uma
+sessão que ele acabou de logar já caiu, o certificado espera 30 min (para não ficar logando uma e derrubando outra).
+
+**Na tela.**
+- **▶ Iniciar / ■ Parar.** O robô roda até você parar, sair ou fechar o app. Parar fecha o Chrome do login em
+  andamento na hora.
+- **Certificados:** quais o robô cuida (todos marcados por padrão).
+- **hCaptcha:** se o gov.br mostrar um desafio, o robô espera alguém resolver no próprio Chrome por até o tempo do
+  campo (padrão 120 s; `0` = desiste na hora e tenta mais tarde).
+- **Sessões pendentes:** cada sessão inativa/sem login e o que o robô vai fazer com ela (na fila, logando agora, ou
+  esperando até HH:MM depois de uma falha, com o motivo).
+- **Log:** o que aconteceu. Em cada falha o robô salva um print da tela em `_login_automatico\erros\`.
+- **Certificados desta máquina:** mostra qual certificado do Windows será usado para cada certificado cadastrado
+  (ou por que nenhum serve: não instalado, vencido).
+- **Preparar esta máquina:** só se o robô avisar "sem permissão para gravar a política". Em muitas máquinas o Windows
+  deixa `Software\Policies` só para leitura; o botão cria a chave e dá permissão de escrita ao seu usuário, pedindo o
+  administrador uma vez.
+
+**Falhas e esperas.**
+- Sessão que falha espera 1, 5, 15 e depois 30 min antes de tentar de novo.
+- Certificado não instalado/vencido, ou login que entrou com **outro CNPJ** (nada é enviado): o certificado todo
+  espera 30 min.
+- Sem sessão Google livre: espera 1 min (não conta como falha). Crie sessões Google na página *Sessões Google*.
+- Se o gov.br não voltar para o portal depois do certificado, a janela de seleção provavelmente ficou aberta: a
+  política não foi aplicada. Abra `chrome://policy` num Chrome durante um login para conferir.
+
+**Convivência com o login manual.** A política vale para **todo** Chrome da máquina enquanto está gravada. Por isso o
+robô não começa um login enquanto há um login manual aberto, e o *Logar* manual fica bloqueado enquanto o robô está
+logando uma sessão.

@@ -4,8 +4,10 @@ API que guarda **várias sessões por certificado** (padrão: 5 para cada um dos
 da Receita Federal ([servicos.receitafederal.gov.br](https://servicos.receitafederal.gov.br/)) e **empresta essas
 sessões às automações do time**. A automação "gruda" numa sessão livre, usa à vontade e depois a devolve.
 
-O login não é automatizado. O operador loga cada sessão pelo app desktop (`desktop/receita_app.py`, ver
-`desktop/README.md`), e o app envia a sessão para a API.
+O login é feito pelo app desktop (`desktop/receita_app.py`, ver `desktop/README.md`), que envia a sessão para a API:
+o operador loga cada sessão no Chrome, ou deixa o **Login automático** do app rodando. Ele parte de uma sessão Google,
+clica em "Entrar com gov.br" e em "Seu certificado digital", e o Chrome escolhe o certificado sozinho. A API não muda:
+o robô usa as mesmas rotas (`/api/google/reservas` e `/api/sessions/{cert}/{n}/cookies`).
 
 Desde a 3.2 a API guarda também **sessões Google**: sessões do navegador Google Chrome, **sem certificado e sem
 login**, capturadas na página inicial do portal. Ficam numa lista livre de até 30. Os robôs reservam essas sessões
@@ -349,7 +351,8 @@ A API serve uma página em **`http://<IP da VM>:3068/`**, sem serviço novo no D
 - **Só no app desktop:**
   - o login (*Capturar sessão*), que precisa do Chrome com o certificado da máquina do usuário;
   - criar, recriar e apagar sessões Google (precisam do Chrome da máquina);
-  - o *Usar sessão*.
+  - o *Usar sessão*;
+  - o *Login automático* (precisa dos certificados instalados na máquina).
 - **Fechado para a web:** reservas e credenciais, que entregam cookies, nunca aceitam a sessão web.
 - **Download:** botão no topo que baixa o app desktop (`receita_app.exe`) para quem entrou, qualquer papel. O arquivo
   vem de `APP_DESKTOP_DIR`, que no Docker é a pasta `desktop\entrega` da máquina da API, montada só para leitura.

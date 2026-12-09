@@ -1,19 +1,30 @@
 # Sobe a API de sessões da Receita Federal.
-#   cp .env.example .env    (troque o API_SECRET e preencha o SECRET_LOGIN)
+#   cp .env.example .env    (troque o API_SECRET e preencha APUSERS_URL + APUSERS_KEY)
 #   docker compose up -d --build
+#   (com commit/branch no heartbeat da aplogs:
+#    GIT_COMMIT=$(git rev-parse HEAD) GIT_BRANCH=$(git branch --show-current) docker compose up -d --build)
 #   docker compose logs -f receita-api
 #   Interface web: http://<IP da VM>:${API_PORT:-3068}/
 services:
   receita-api:
-    build: ./api
+    build:
+      context: ./api
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-}
+        GIT_BRANCH: ${GIT_BRANCH:-}
     container_name: receita-api
     restart: unless-stopped
     init: true
     env_file: .env
     ports:
       - "${API_PORT:-3068}:8000"
+    environment:
+      APP_DESKTOP_DIR: /app/desktop-entrega
     volumes:
-      - receita-data:/data          # sessões (cookies) e HTML das leituras
+      - receita-data:/data          # sessões (cookies), reservas em andamento e HTML das verificações
+      # App desktop do botão "Download" da web: o receita_app.exe que o desktop\build_exe.bat gera em
+      # desktop\entrega (ou que alguém copiou para lá). Trocar o .exe não exige reiniciar a API.
+      - ./desktop/entrega:/app/desktop-entrega:ro
     shm_size: "1gb"                 # o Chromium usa /dev/shm
     extra_hosts:
       # aplogs na mesma máquina: APLOGS_URL=http://host.docker.internal:3070

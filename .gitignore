@@ -76,3 +76,4 @@ desktop/.venv/
 desktop/entrega/
 desktop/_chrome_receita/
 .pytest_cache/
+desktop/_login_automatico/

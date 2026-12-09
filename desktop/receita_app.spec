@@ -2,10 +2,9 @@
 #     cd desktop
 #     pyinstaller --noconfirm receita_app.spec
 #
-# A configuração vai DENTRO do executável (lida do desktop/.env no build):
-#   API_URL, API_SECRET e o hash SHA-256 do SECRET_LOGIN (a senha de entrada do app).
-#   Sem desktop/.env, embute só API_URL=http://192.168.1.100:3068.
-# Um .env ao lado do .exe (ou variáveis de ambiente) sobrescreve o que foi embutido.
+# Vai DENTRO do executável só o endereço da API (API_URL do desktop/.env; padrão 192.168.1.100:3068).
+# Nenhum segredo vai no .exe: a pessoa entra com o e-mail e a senha do login central (apusers).
+# Um .env ao lado do .exe (ou a variável de ambiente API_URL) sobrescreve o que foi embutido.
 import os
 from pathlib import Path
 
@@ -13,8 +12,6 @@ import customtkinter
 
 AQUI     = Path(SPECPATH)
 EMBUTIDO = Path(workpath) / "config_embutida.env"
-
-import hashlib
 
 config = {"API_URL": "http://192.168.1.100:3068"}
 env_build = AQUI / ".env"
@@ -24,16 +21,13 @@ if env_build.exists():
         if linha and not linha.startswith("#") and "=" in linha:
             chave, valor = linha.split("=", 1)
             chave, valor = chave.strip().upper(), valor.strip().strip('"').strip("'")
-            if chave in ("API_URL", "API_SECRET", "SECRET_LOGIN") and valor:
+            if chave == "API_URL" and valor:
                 config[chave] = valor
-# O secret de entrada vai para o .exe só como hash (SHA-256), nunca em texto
-if config.get("SECRET_LOGIN"):
-    config["SECRET_LOGIN_SHA256"] = hashlib.sha256(config.pop("SECRET_LOGIN").encode()).hexdigest()
+            elif chave in ("API_SECRET", "SECRET_LOGIN") and valor:
+                print(f"[receita_app.spec] AVISO: {chave} no desktop/.env é ignorado (o app não carrega mais segredos)")
 EMBUTIDO.parent.mkdir(parents=True, exist_ok=True)
 EMBUTIDO.write_text("".join(f"{k}={v}\n" for k, v in config.items()), encoding="utf-8")
-print(f"[receita_app.spec] embutindo API_URL={config['API_URL']} | "
-      f"API_SECRET {'embutido' if config.get('API_SECRET') else 'NÃO embutido'} | "
-      f"SECRET_LOGIN {'embutido (hash)' if config.get('SECRET_LOGIN_SHA256') else 'NÃO embutido: o app fica bloqueado'}")
+print(f"[receita_app.spec] embutindo só API_URL={config['API_URL']} (entrada pelo login central)")
 
 a = Analysis(
     [str(AQUI / "receita_app.py")],
@@ -41,7 +35,7 @@ a = Analysis(
         (str(Path(customtkinter.__file__).parent), "customtkinter"),
         (str(EMBUTIDO), "."),
     ],
-    hiddenimports=["customtkinter", "PIL", "PIL._tkinter_finder", "websocket"],
+    hiddenimports=["customtkinter", "PIL", "PIL._tkinter_finder", "websocket", "chrome_local", "login_automatico"],
 )
 pyz = PYZ(a.pure, a.zipped_data)
 exe = EXE(

@@ -3,17 +3,16 @@
 :: build_exe.bat  —  gera entrega\receita_app.exe (Windows)
 :: Requer Python 3.10+ no PATH. Rode dentro da pasta desktop\.
 ::
-:: Antes, crie desktop\.env (copie de .env.example):
+:: Opcional: desktop\.env (copie de .env.example) com o endereco da API:
 ::     API_URL=http://192.168.1.100:3068
-::     API_SECRET=<o mesmo API_SECRET do .env da API>
-::     SECRET_LOGIN=<senha de entrada do app>
-:: Esses valores vao DENTRO do .exe (o SECRET_LOGIN so como hash).
+:: So o endereco vai DENTRO do .exe. Nenhum segredo: cada pessoa entra com o
+:: e-mail e a senha do login central (apusers).
 :: ============================================================
 setlocal
 cd /d "%~dp0"
 
 if not exist ".env" (
-    echo [AVISO] desktop\.env nao encontrado: sem SECRET_LOGIN e API_SECRET o .exe fica bloqueado.
+    echo [INFO] desktop\.env nao encontrado: o .exe usa API_URL=http://192.168.1.100:3068
 )
 
 if not exist ".venv\Scripts\python.exe" (
@@ -35,6 +34,6 @@ echo.
 echo ============================================================
 echo  PRONTO: desktop\entrega\receita_app.exe
 echo  Copie so o .exe para as maquinas do time (precisam do Google Chrome).
-echo  Para trocar a configuracao sem rebuild: .env ao lado do .exe (API_URL, API_SECRET, SECRET_LOGIN).
+echo  Para trocar a API sem rebuild: .env ao lado do .exe com API_URL=...
 echo ============================================================
 pause
